@@ -30,9 +30,10 @@ typedef struct {
     float bt; // bitmap_top;
 
     float tx; // x offset of glyph in texture coordinates
+    float ty; // y offset of glyph in texture coordinates
 } Glyph_Metric;
 
-#define GLYPH_METRICS_CAPACITY 128
+#define GLYPH_METRICS_CAPACITY 256
 
 typedef struct {
     FT_UInt atlas_width;

@@ -111,6 +111,11 @@ Errno write_entire_file(const char *file_path, const char *buf, size_t buf_size)
 Errno read_entire_dir(const char *dir_path, Files *files);
 bool resolve_asset_path(const char *rel_path, char *out_buf, size_t out_cap);
 
+// UTF-8 helpers
+size_t utf8_decode(const char *buf, size_t len, uint32_t *out_codepoint);
+size_t utf8_prev_offset(const char *buf, size_t cursor);
+size_t utf8_next_offset(const char *buf, size_t len, size_t cursor);
+
 Vec4f hex_to_vec4f(uint32_t color);
 
 #endif // COMMON_H_

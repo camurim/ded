@@ -296,14 +296,27 @@ size_t ht_next_chunk(Hacker_Typer *ht, char *out_buf, size_t out_cap, bool *out_
     }
 
     size_t written = 0;
+    size_t chars_emitted = 0;
     size_t target = ht->chunk_size;
     if (target < HT_MIN_CHUNK_SIZE) target = HT_MIN_CHUNK_SIZE;
 
-    while (ht->source_cursor < ht->source.count && written < target && written < out_cap) {
-        char c = ht->source.items[ht->source_cursor++];
-        if (c == '\r') continue; // Normalize CRLF -> LF
+    while (ht->source_cursor < ht->source.count && chars_emitted < target && written < out_cap) {
+        char c = ht->source.items[ht->source_cursor];
+        if (c == '\r') {
+            ht->source_cursor++;
+            continue; // Normalize CRLF -> LF
+        }
 
-        out_buf[written++] = c;
+        size_t step = utf8_decode(&ht->source.items[ht->source_cursor],
+                                  ht->source.count - ht->source_cursor, NULL);
+        if (step == 0) step = 1;
+        if (written + step > out_cap) break;
+
+        for (size_t k = 0; k < step; ++k) {
+            out_buf[written++] = ht->source.items[ht->source_cursor++];
+        }
+        chars_emitted += 1;
+
         if (c == '\n') {
             if (out_has_newline) *out_has_newline = true;
             // Automatically include leading indentation on the new line for smooth pacing
@@ -326,6 +339,6 @@ size_t ht_next_chunk(Hacker_Typer *ht, char *out_buf, size_t out_cap, bool *out_
 void ht_step_back(Hacker_Typer *ht)
 {
     if (ht->source_cursor > 0) {
-        ht->source_cursor -= 1;
+        ht->source_cursor = utf8_prev_offset(ht->source.items, ht->source_cursor);
     }
 }

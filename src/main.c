@@ -888,13 +888,13 @@ int main(int argc, char **argv)
                 } else {
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
-                    for (size_t i = 0; i < text_len; ++i) {
-                        editor_insert_char(&editor, text[i]);
+                    if (text_len > 0) {
+                        editor_insert_buf(&editor, (char *)text, text_len);
+                        Uint32 now = SDL_GetTicks();
+                        editor.last_stroke = now;
+                        fx_on_keystroke(&fx, editor_cursor_world_pos(&editor, &atlas),
+                                        hex_to_vec4f(0xFFDD33FF), now);
                     }
-                    Uint32 now = SDL_GetTicks();
-                    editor.last_stroke = now;
-                    fx_on_keystroke(&fx, editor_cursor_world_pos(&editor, &atlas),
-                                    hex_to_vec4f(0xFFDD33FF), now);
                 }
             }
             break;

@@ -10,7 +10,7 @@ void editor_backspace(Editor *e)
 {
     if (e->searching) {
         if (e->search.count > 0) {
-            e->search.count -= 1;
+            e->search.count = utf8_prev_offset(e->search.items, e->search.count);
         }
     } else {
         if (e->cursor > e->data.count) {
@@ -18,13 +18,15 @@ void editor_backspace(Editor *e)
         }
         if (e->cursor == 0) return;
 
+        size_t prev = utf8_prev_offset(e->data.items, e->cursor);
+        size_t del_len = e->cursor - prev;
         memmove(
-            &e->data.items[e->cursor - 1],
+            &e->data.items[prev],
             &e->data.items[e->cursor],
             e->data.count - e->cursor
         );
-        e->cursor -= 1;
-        e->data.count -= 1;
+        e->cursor = prev;
+        e->data.count -= del_len;
         editor_retokenize(e);
     }
 }
@@ -34,12 +36,14 @@ void editor_delete(Editor *e)
     if (e->searching) return;
 
     if (e->cursor >= e->data.count) return;
+    size_t next = utf8_next_offset(e->data.items, e->data.count, e->cursor);
+    size_t del_len = next - e->cursor;
     memmove(
         &e->data.items[e->cursor],
-        &e->data.items[e->cursor + 1],
-        e->data.count - e->cursor - 1
+        &e->data.items[next],
+        e->data.count - next
     );
-    e->data.count -= 1;
+    e->data.count -= del_len;
     editor_retokenize(e);
 }
 
@@ -138,6 +142,9 @@ void editor_move_line_up(Editor *e)
         size_t next_line_size = next_line.end - next_line.begin;
         if (cursor_col > next_line_size) cursor_col = next_line_size;
         e->cursor = next_line.begin + cursor_col;
+        while (e->cursor > next_line.begin && (((unsigned char)e->data.items[e->cursor]) & 0xC0) == 0x80) {
+            e->cursor -= 1;
+        }
     }
 }
 
@@ -152,19 +159,26 @@ void editor_move_line_down(Editor *e)
         size_t next_line_size = next_line.end - next_line.begin;
         if (cursor_col > next_line_size) cursor_col = next_line_size;
         e->cursor = next_line.begin + cursor_col;
+        while (e->cursor > next_line.begin && (((unsigned char)e->data.items[e->cursor]) & 0xC0) == 0x80) {
+            e->cursor -= 1;
+        }
     }
 }
 
 void editor_move_char_left(Editor *e)
 {
     editor_stop_search(e);
-    if (e->cursor > 0) e->cursor -= 1;
+    if (e->cursor > 0) {
+        e->cursor = utf8_prev_offset(e->data.items, e->cursor);
+    }
 }
 
 void editor_move_char_right(Editor *e)
 {
     editor_stop_search(e);
-    if (e->cursor < e->data.count) e->cursor += 1;
+    if (e->cursor < e->data.count) {
+        e->cursor = utf8_next_offset(e->data.items, e->data.count, e->cursor);
+    }
 }
 
 void editor_move_word_left(Editor *e)

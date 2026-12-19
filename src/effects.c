@@ -386,7 +386,7 @@ const char *fx_transform_token_text(
         bool changed = false;
         for (size_t i = 0; i < len; ++i) {
             char c = src[i];
-            if (isspace((unsigned char)c)) {
+            if (isspace((unsigned char)c) || (unsigned char)c >= 0x80) {
                 scratch[i] = c;
                 continue;
             }
@@ -412,7 +412,7 @@ const char *fx_transform_token_text(
     for (size_t i = 0; i < len; ++i) {
         char c = src[i];
         uint32_t h = fx_hash_u32(row_seed * 97u + (uint32_t)i * 31u + time_bucket * 17u);
-        if (!isspace((unsigned char)c) && (h % 1000u) < threshold) {
+        if (!isspace((unsigned char)c) && (unsigned char)c < 0x80 && (h % 1000u) < threshold) {
             scratch[i] = FX_SCRAMBLE_ALPHABET[(h >> 8) % alpha_len];
             changed = true;
         } else {

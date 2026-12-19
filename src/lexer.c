@@ -66,19 +66,27 @@ static bool lexer_starts_with(const Lexer *l, const char *prefix)
 static void lexer_chop_char(Lexer *l, size_t len)
 {
     for (size_t i = 0; i < len && l->cursor < l->content_len; ++i) {
-        char x = l->content[l->cursor];
-        l->cursor += 1;
+        unsigned char x = (unsigned char)l->content[l->cursor];
         if (x == '\n') {
+            l->cursor += 1;
             l->line += 1;
             l->bol = l->cursor;
             l->x = 0;
-        } else if (l->atlas) {
-            size_t glyph_index = (unsigned char)x;
-            if (glyph_index >= GLYPH_METRICS_CAPACITY) {
-                glyph_index = '?';
+        } else if ((x & 0xC0) == 0x80) {
+            // UTF-8 continuation byte: width already accounted for on lead byte
+            l->cursor += 1;
+        } else {
+            if (l->atlas) {
+                uint32_t cp = 0;
+                utf8_decode(&l->content[l->cursor], l->content_len - l->cursor, &cp);
+                size_t glyph_index = (cp < GLYPH_METRICS_CAPACITY &&
+                                      ((cp >= 32 && cp < 127) || (cp >= 160 && cp < 256)))
+                    ? (size_t)cp
+                    : (size_t)'?';
+                Glyph_Metric metric = l->atlas->metrics[glyph_index];
+                l->x += metric.ax;
             }
-            Glyph_Metric metric = l->atlas->metrics[glyph_index];
-            l->x += metric.ax;
+            l->cursor += 1;
         }
     }
 }
@@ -92,12 +100,14 @@ static void lexer_trim_left(Lexer *l)
 
 static bool is_symbol_start(char x)
 {
-    return isalpha((unsigned char)x) || x == '_';
+    unsigned char u = (unsigned char)x;
+    return isalpha(u) || u == '_' || u >= 0x80;
 }
 
 static bool is_symbol(char x, bool allow_dash)
 {
-    return isalnum((unsigned char)x) || x == '_' || (allow_dash && x == '-');
+    unsigned char u = (unsigned char)x;
+    return isalnum(u) || u == '_' || u >= 0x80 || (allow_dash && u == '-');
 }
 
 static bool is_number_char(char x)

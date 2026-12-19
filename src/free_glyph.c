@@ -1,23 +1,59 @@
 #include <assert.h>
 #include <stdbool.h>
+#include "./common.h"
 #include "./free_glyph.h"
+
+#define ATLAS_MAX_ROW_WIDTH 2048
+#define ATLAS_GLYPH_PAD     2
+
+static bool is_supported_glyph(int codepoint)
+{
+    return (codepoint >= 32 && codepoint < 127) || (codepoint >= 160 && codepoint < 256);
+}
+
+static size_t map_codepoint_to_metric(uint32_t cp)
+{
+    if (cp < GLYPH_METRICS_CAPACITY && is_supported_glyph((int)cp)) {
+        return (size_t)cp;
+    }
+    return '?';
+}
 
 void free_glyph_atlas_init(Free_Glyph_Atlas *atlas, FT_Face face)
 {
-    // TODO: Introduction of SDF font slowed down the start up time
-    // We need to investigate what's up with that
     FT_Int32 load_flags = FT_LOAD_RENDER | FT_LOAD_TARGET_(FT_RENDER_MODE_SDF);
-    for (int i = 32; i < 128; ++i) {
-        if (FT_Load_Char(face, i, load_flags)) {
-            fprintf(stderr, "ERROR: could not load glyph of a character with code %d\n", i);
+
+    // Pass 1: compute 2D shelf layout dimensions
+    FT_UInt pen_x = ATLAS_GLYPH_PAD;
+    FT_UInt pen_y = ATLAS_GLYPH_PAD;
+    FT_UInt row_h = 0;
+    FT_UInt max_w = 0;
+
+    for (int i = 0; i < GLYPH_METRICS_CAPACITY; ++i) {
+        if (!is_supported_glyph(i)) continue;
+
+        if (FT_Load_Char(face, (FT_ULong)i, load_flags)) {
+            fprintf(stderr, "ERROR: could not load glyph of character U+%04X\n", i);
             exit(1);
         }
 
-        atlas->atlas_width += face->glyph->bitmap.width;
-        if (atlas->atlas_height < face->glyph->bitmap.rows) {
-            atlas->atlas_height = face->glyph->bitmap.rows;
+        FT_UInt bw = face->glyph->bitmap.width;
+        FT_UInt bh = face->glyph->bitmap.rows;
+
+        if (pen_x + bw + ATLAS_GLYPH_PAD > ATLAS_MAX_ROW_WIDTH) {
+            if (pen_x > max_w) max_w = pen_x;
+            pen_x = ATLAS_GLYPH_PAD;
+            pen_y += row_h + ATLAS_GLYPH_PAD;
+            row_h = 0;
         }
+
+        pen_x += bw + ATLAS_GLYPH_PAD;
+        if (bh > row_h) row_h = bh;
     }
+
+    if (pen_x > max_w) max_w = pen_x;
+    atlas->atlas_width  = max_w;
+    atlas->atlas_height = pen_y + row_h + ATLAS_GLYPH_PAD;
 
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, &atlas->glyphs_texture);
@@ -40,56 +76,83 @@ void free_glyph_atlas_init(Free_Glyph_Atlas *atlas, FT_Face face)
         GL_UNSIGNED_BYTE,
         NULL);
 
-    int x = 0;
-    for (int i = 32; i < 128; ++i) {
-        if (FT_Load_Char(face, i, load_flags)) {
-            fprintf(stderr, "ERROR: could not load glyph of a character with code %d\n", i);
+    // Clear texture to 0 so padding borders have clean SDF background
+    size_t zero_size = (size_t)atlas->atlas_width * (size_t)atlas->atlas_height;
+    unsigned char *zeros = calloc(1, zero_size);
+    if (zeros) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0,
+                        (GLsizei)atlas->atlas_width, (GLsizei)atlas->atlas_height,
+                        GL_RED, GL_UNSIGNED_BYTE, zeros);
+        free(zeros);
+    }
+
+    // Pass 2: upload glyphs into 2D atlas and record UV metrics
+    pen_x = ATLAS_GLYPH_PAD;
+    pen_y = ATLAS_GLYPH_PAD;
+    row_h = 0;
+
+    for (int i = 0; i < GLYPH_METRICS_CAPACITY; ++i) {
+        if (!is_supported_glyph(i)) continue;
+
+        if (FT_Load_Char(face, (FT_ULong)i, load_flags)) {
+            fprintf(stderr, "ERROR: could not load glyph of character U+%04X\n", i);
             exit(1);
         }
 
-        if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL)) {
-            fprintf(stderr, "ERROR: could not render glyph of a character with code %d\n", i);
-            exit(1);
+        FT_UInt bw = face->glyph->bitmap.width;
+        FT_UInt bh = face->glyph->bitmap.rows;
+
+        if (pen_x + bw + ATLAS_GLYPH_PAD > ATLAS_MAX_ROW_WIDTH) {
+            pen_x = ATLAS_GLYPH_PAD;
+            pen_y += row_h + ATLAS_GLYPH_PAD;
+            row_h = 0;
         }
 
-        atlas->metrics[i].ax = face->glyph->advance.x >> 6;
-        atlas->metrics[i].ay = face->glyph->advance.y >> 6;
-        atlas->metrics[i].bw = face->glyph->bitmap.width;
-        atlas->metrics[i].bh = face->glyph->bitmap.rows;
-        atlas->metrics[i].bl = face->glyph->bitmap_left;
-        atlas->metrics[i].bt = face->glyph->bitmap_top;
-        atlas->metrics[i].tx = (float) x / (float) atlas->atlas_width;
+        atlas->metrics[i].ax = (float)(face->glyph->advance.x >> 6);
+        atlas->metrics[i].ay = (float)(face->glyph->advance.y >> 6);
+        atlas->metrics[i].bw = (float)bw;
+        atlas->metrics[i].bh = (float)bh;
+        atlas->metrics[i].bl = (float)face->glyph->bitmap_left;
+        atlas->metrics[i].bt = (float)face->glyph->bitmap_top;
+        atlas->metrics[i].tx = (float)pen_x / (float)atlas->atlas_width;
+        atlas->metrics[i].ty = (float)pen_y / (float)atlas->atlas_height;
 
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexSubImage2D(
-            GL_TEXTURE_2D,
-            0,
-            x,
-            0,
-            face->glyph->bitmap.width,
-            face->glyph->bitmap.rows,
-            GL_RED,
-            GL_UNSIGNED_BYTE,
-            face->glyph->bitmap.buffer);
-        x += face->glyph->bitmap.width;
+        if (bw > 0 && bh > 0 && face->glyph->bitmap.buffer != NULL) {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexSubImage2D(
+                GL_TEXTURE_2D,
+                0,
+                (GLint)pen_x,
+                (GLint)pen_y,
+                (GLsizei)bw,
+                (GLsizei)bh,
+                GL_RED,
+                GL_UNSIGNED_BYTE,
+                face->glyph->bitmap.buffer);
+        }
+
+        pen_x += bw + ATLAS_GLYPH_PAD;
+        if (bh > row_h) row_h = bh;
     }
 }
 
 float free_glyph_atlas_cursor_pos(const Free_Glyph_Atlas *atlas, const char *text, size_t text_size, Vec2f pos, size_t col)
 {
-    for (size_t i = 0; i < text_size; ++i) {
-        if (i == col) {
+    size_t i = 0;
+    while (i < text_size) {
+        if (i >= col) {
             return pos.x;
         }
 
-        size_t glyph_index = text[i];
-        if (glyph_index >= GLYPH_METRICS_CAPACITY) {
-            glyph_index = '?';
-        }
+        uint32_t cp = 0;
+        size_t step = utf8_decode(text + i, text_size - i, &cp);
+        if (step == 0) break;
 
+        size_t glyph_index = map_codepoint_to_metric(cp);
         Glyph_Metric metric = atlas->metrics[glyph_index];
         pos.x += metric.ax;
         pos.y += metric.ay;
+        i += step;
     }
 
     return pos.x;
@@ -97,27 +160,29 @@ float free_glyph_atlas_cursor_pos(const Free_Glyph_Atlas *atlas, const char *tex
 
 void free_glyph_atlas_measure_line_sized(Free_Glyph_Atlas *atlas, const char *text, size_t text_size, Vec2f *pos)
 {
-    for (size_t i = 0; i < text_size; ++i) {
-        size_t glyph_index = text[i];
-        // TODO: support for glyphs outside of ASCII range
-        if (glyph_index >= GLYPH_METRICS_CAPACITY) {
-            glyph_index = '?';
-        }
-        Glyph_Metric metric = atlas->metrics[glyph_index];
+    size_t i = 0;
+    while (i < text_size) {
+        uint32_t cp = 0;
+        size_t step = utf8_decode(text + i, text_size - i, &cp);
+        if (step == 0) break;
 
+        size_t glyph_index = map_codepoint_to_metric(cp);
+        Glyph_Metric metric = atlas->metrics[glyph_index];
         pos->x += metric.ax;
         pos->y += metric.ay;
+        i += step;
     }
 }
 
 void free_glyph_atlas_render_line_sized(Free_Glyph_Atlas *atlas, Simple_Renderer *sr, const char *text, size_t text_size, Vec2f *pos, Vec4f color)
 {
-    for (size_t i = 0; i < text_size; ++i) {
-        size_t glyph_index = text[i];
-        // TODO: support for glyphs outside of ASCII range
-        if (glyph_index >= GLYPH_METRICS_CAPACITY) {
-            glyph_index = '?';
-        }
+    size_t i = 0;
+    while (i < text_size) {
+        uint32_t cp = 0;
+        size_t step = utf8_decode(text + i, text_size - i, &cp);
+        if (step == 0) break;
+
+        size_t glyph_index = map_codepoint_to_metric(cp);
         Glyph_Metric metric = atlas->metrics[glyph_index];
         float x2 = pos->x + metric.bl;
         float y2 = -pos->y - metric.bt;
@@ -127,12 +192,16 @@ void free_glyph_atlas_render_line_sized(Free_Glyph_Atlas *atlas, Simple_Renderer
         pos->x += metric.ax;
         pos->y += metric.ay;
 
-        simple_renderer_image_rect(
-            sr,
-            vec2f(x2, -y2),
-            vec2f(w, -h),
-            vec2f(metric.tx, 0.0f),
-            vec2f(metric.bw / (float) atlas->atlas_width, metric.bh / (float) atlas->atlas_height),
-            color);
+        if (w > 0.0f && h > 0.0f) {
+            simple_renderer_image_rect(
+                sr,
+                vec2f(x2, -y2),
+                vec2f(w, -h),
+                vec2f(metric.tx, metric.ty),
+                vec2f(metric.bw / (float) atlas->atlas_width, metric.bh / (float) atlas->atlas_height),
+                color);
+        }
+
+        i += step;
     }
 }

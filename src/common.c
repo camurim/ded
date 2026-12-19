@@ -261,3 +261,71 @@ bool resolve_asset_path(const char *rel_path, char *out_buf, size_t out_cap)
     snprintf(out_buf, out_cap, "%s", rel_path);
     return false;
 }
+
+size_t utf8_decode(const char *buf, size_t len, uint32_t *out_codepoint)
+{
+    if (!buf || len == 0) {
+        if (out_codepoint) *out_codepoint = 0;
+        return 0;
+    }
+
+    unsigned char c0 = (unsigned char)buf[0];
+    if (c0 < 0x80) {
+        if (out_codepoint) *out_codepoint = c0;
+        return 1;
+    }
+    if ((c0 & 0xE0) == 0xC0 && len >= 2) {
+        unsigned char c1 = (unsigned char)buf[1];
+        if ((c1 & 0xC0) == 0x80) {
+            if (out_codepoint) *out_codepoint = ((uint32_t)(c0 & 0x1F) << 6) | (uint32_t)(c1 & 0x3F);
+            return 2;
+        }
+    }
+    if ((c0 & 0xF0) == 0xE0 && len >= 3) {
+        unsigned char c1 = (unsigned char)buf[1];
+        unsigned char c2 = (unsigned char)buf[2];
+        if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80) {
+            if (out_codepoint) {
+                *out_codepoint = ((uint32_t)(c0 & 0x0F) << 12) |
+                                 ((uint32_t)(c1 & 0x3F) << 6)  |
+                                 (uint32_t)(c2 & 0x3F);
+            }
+            return 3;
+        }
+    }
+    if ((c0 & 0xF8) == 0xF0 && len >= 4) {
+        unsigned char c1 = (unsigned char)buf[1];
+        unsigned char c2 = (unsigned char)buf[2];
+        unsigned char c3 = (unsigned char)buf[3];
+        if ((c1 & 0xC0) == 0x80 && (c2 & 0xC0) == 0x80 && (c3 & 0xC0) == 0x80) {
+            if (out_codepoint) {
+                *out_codepoint = ((uint32_t)(c0 & 0x07) << 18) |
+                                 ((uint32_t)(c1 & 0x3F) << 12) |
+                                 ((uint32_t)(c2 & 0x3F) << 6)  |
+                                 (uint32_t)(c3 & 0x3F);
+            }
+            return 4;
+        }
+    }
+
+    // Invalid UTF-8 byte: advance 1 byte and emit replacement '?'
+    if (out_codepoint) *out_codepoint = '?';
+    return 1;
+}
+
+size_t utf8_prev_offset(const char *buf, size_t cursor)
+{
+    if (!buf || cursor == 0) return 0;
+    size_t pos = cursor - 1;
+    while (pos > 0 && (((unsigned char)buf[pos]) & 0xC0) == 0x80) {
+        pos -= 1;
+    }
+    return pos;
+}
+
+size_t utf8_next_offset(const char *buf, size_t len, size_t cursor)
+{
+    if (!buf || cursor >= len) return len;
+    size_t step = utf8_decode(buf + cursor, len - cursor, NULL);
+    return cursor + (step > 0 ? step : 1);
+}
