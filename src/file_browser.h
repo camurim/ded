@@ -9,12 +9,14 @@
 typedef struct {
     Files files;
     size_t cursor;
+    bool show_hidden;
     String_Builder dir_path;
     String_Builder file_path;
 } File_Browser;
 
 Errno fb_open_dir(File_Browser *fb, const char *dir_path);
 Errno fb_change_dir(File_Browser *fb);
+Errno fb_toggle_hidden(File_Browser *fb);
 void fb_render(const File_Browser *fb, SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr);
 const char *fb_file_path(File_Browser *fb);
 

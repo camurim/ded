@@ -505,8 +505,27 @@ int main(int argc, char **argv)
             case SDL_KEYDOWN: {
                 if (file_browser) {
                     switch (event.key.keysym.sym) {
-                    case SDLK_F3: {
+                    case SDLK_F3:
+                    case SDLK_ESCAPE: {
                         file_browser = false;
+                    }
+                    break;
+
+                    case SDLK_h: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            err = fb_toggle_hidden(&fb);
+                            if (err != 0) {
+                                flash_error("Could not reload directory: %s", strerror(err));
+                            }
+                        }
+                    }
+                    break;
+
+                    case SDLK_PERIOD: {
+                        err = fb_toggle_hidden(&fb);
+                        if (err != 0) {
+                            flash_error("Could not reload directory: %s", strerror(err));
+                        }
                     }
                     break;
 

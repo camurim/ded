@@ -9,20 +9,66 @@ static int file_cmp(const void *ap, const void *bp)
     return strcmp(a, b);
 }
 
-Errno fb_open_dir(File_Browser *fb, const char *dir_path)
+static bool fb_should_show(const File_Browser *fb, const char *name)
 {
-    fb->files.count = 0;
-    fb->cursor = 0;
-    Errno err = read_entire_dir(dir_path, &fb->files);
+    if (fb->show_hidden) return true;
+    if (strcmp(name, "..") == 0) return true; // Always allow navigating to parent dir
+    return name[0] != '.';
+}
+
+static Errno fb_reload_dir(File_Browser *fb)
+{
+    Files all = {0};
+    Errno err = read_entire_dir(fb->dir_path.items, &all);
     if (err != 0) {
+        free(all.items);
         return err;
     }
-    qsort(fb->files.items, fb->files.count, sizeof(*fb->files.items), file_cmp);
 
+    fb->files.count = 0;
+    for (size_t i = 0; i < all.count; ++i) {
+        if (fb_should_show(fb, all.items[i])) {
+            da_append(&fb->files, all.items[i]);
+        }
+    }
+    free(all.items);
+
+    qsort(fb->files.items, fb->files.count, sizeof(*fb->files.items), file_cmp);
+    return 0;
+}
+
+Errno fb_open_dir(File_Browser *fb, const char *dir_path)
+{
     fb->dir_path.count = 0;
     sb_append_cstr(&fb->dir_path, dir_path);
     sb_append_null(&fb->dir_path);
 
+    fb->cursor = 0;
+    return fb_reload_dir(fb);
+}
+
+Errno fb_toggle_hidden(File_Browser *fb)
+{
+    const char *prev_name = (fb->cursor < fb->files.count) ? fb->files.items[fb->cursor] : NULL;
+    fb->show_hidden = !fb->show_hidden;
+
+    Errno err = fb_reload_dir(fb);
+    if (err != 0) return err;
+
+    // Preserve cursor on the previously selected entry when possible
+    if (prev_name != NULL) {
+        for (size_t i = 0; i < fb->files.count; ++i) {
+            if (strcmp(fb->files.items[i], prev_name) == 0) {
+                fb->cursor = i;
+                return 0;
+            }
+        }
+    }
+    if (fb->files.count == 0) {
+        fb->cursor = 0;
+    } else if (fb->cursor >= fb->files.count) {
+        fb->cursor = fb->files.count - 1;
+    }
     return 0;
 }
 
@@ -118,16 +164,8 @@ Errno fb_change_dir(File_Browser *fb)
 
     printf("Changed dir to %s\n", fb->dir_path.items);
 
-    fb->files.count = 0;
     fb->cursor = 0;
-    Errno err = read_entire_dir(fb->dir_path.items, &fb->files);
-
-    if (err != 0) {
-        return err;
-    }
-    qsort(fb->files.items, fb->files.count, sizeof(*fb->files.items), file_cmp);
-
-    return 0;
+    return fb_reload_dir(fb);
 }
 
 void fb_render(const File_Browser *fb, SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr)
