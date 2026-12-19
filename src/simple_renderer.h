@@ -4,7 +4,9 @@
 #include <assert.h>
 #include <stdbool.h>
 
+#if !defined(GLEW_STATIC) && !defined(GLEW_DYNAMIC)
 #define GLEW_STATIC
+#endif
 #include <GL/glew.h>
 
 #define GL_GLEXT_PROTOTYPES

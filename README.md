@@ -75,6 +75,21 @@ No Debian/Ubuntu dos colegas, basta instalar com:
 sudo apt install ./ded_0.1.0_amd64.deb
 ```
 
+### Cross-Compilação e Instalador para Windows (`win64` + NSIS)
+
+Gera o pacote portátil `.zip` (`dist/ded_0.1.0_win64.zip`) **e** o instalador Windows NSIS (`dist/ded_0.1.0_win64_setup.exe`, quando `makensis` está instalado) com `ded.exe` (ícone embutido), DLLs necessárias, `fonts/`, `shaders/`, atalhos no Menu Iniciar/Desktop e desinstalador:
+
+```bash
+./scripts/package-win64.sh --version 0.1.0
+# ou:
+make win64
+
+# Apenas regerar o instalador NSIS a partir de um .zip já compilado:
+./scripts/package-win64.sh --installer-only --version 0.1.0
+# ou:
+make win64-installer
+```
+
 ## Uso e Recursos
 
 ```bash

@@ -4,6 +4,7 @@
 #    endif
 #endif
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,8 +12,10 @@
 #include <errno.h>
 
 #ifdef _WIN32
+#    define WIN32_LEAN_AND_MEAN
+#    include <windows.h>
 #    define MINIRENT_IMPLEMENTATION
-#    include <minirent.h>
+#    include "./minirent.h"
 #else
 #    include <dirent.h>
 #    include <sys/types.h>
@@ -143,7 +146,15 @@ Vec4f hex_to_vec4f(uint32_t color)
 Errno type_of_file(const char *file_path, File_Type *ft)
 {
 #ifdef _WIN32
-#error "TODO: type_of_file() is not implemented for Windows"
+    DWORD attrs = GetFileAttributesA(file_path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        return ENOENT;
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+        *ft = FT_DIRECTORY;
+    } else {
+        *ft = FT_REGULAR;
+    }
 #else
     struct stat sb = {0};
     if (stat(file_path, &sb) < 0) return errno;
@@ -167,7 +178,18 @@ static bool file_exists_regular(const char *path)
 static bool get_executable_dir(char *out_buf, size_t out_cap)
 {
     if (!out_buf || out_cap == 0) return false;
-#if defined(__linux__)
+#if defined(_WIN32)
+    DWORD len = GetModuleFileNameA(NULL, out_buf, (DWORD)out_cap);
+    if (len == 0 || len >= (DWORD)out_cap) return false;
+    out_buf[len] = '\0';
+    char *slash = NULL;
+    for (char *p = out_buf; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') slash = p;
+    }
+    if (!slash) return false;
+    *slash = '\0';
+    return true;
+#elif defined(__linux__)
     ssize_t len = readlink("/proc/self/exe", out_buf, out_cap - 1);
     if (len <= 0) return false;
     out_buf[len] = '\0';
@@ -177,6 +199,7 @@ static bool get_executable_dir(char *out_buf, size_t out_cap)
 #else
     return false;
 #endif
+#if !defined(_WIN32)
     char *slash = strrchr(out_buf, '/');
     if (!slash) return false;
     if (slash == out_buf) {
@@ -185,6 +208,7 @@ static bool get_executable_dir(char *out_buf, size_t out_cap)
         *slash = '\0';
     }
     return true;
+#endif
 }
 
 static bool try_candidate(const char *base_dir, const char *sub_dir, const char *rel_path,

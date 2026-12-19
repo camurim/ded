@@ -29,7 +29,7 @@ SRC := src/main.c \
 
 TARGET := ded
 
-.PHONY: all build run install install-user uninstall uninstall-user deb clean
+.PHONY: all build run install install-user uninstall uninstall-user deb win64 win64-installer clean
 
 all: build
 
@@ -75,6 +75,12 @@ uninstall-user:
 
 deb:
 	./scripts/package-deb.sh
+
+win64:
+	./scripts/package-win64.sh
+
+win64-installer:
+	./scripts/package-win64.sh --installer-only
 
 clean:
 	rm -f "$(TARGET)"

@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include <SDL2/SDL.h>
+#if !defined(GLEW_STATIC) && !defined(GLEW_DYNAMIC)
 #define GLEW_STATIC
+#endif
 #include <GL/glew.h>
 #define GL_GLEXT_PROTOTYPES
 #include <SDL2/SDL_opengl.h>
