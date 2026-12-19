@@ -1,6 +1,10 @@
 te
 ded
 SDL2
+dist/
+*.deb
+*.res
+*.o
 *.exe
 *.obj
 *.pdb

@@ -54,6 +54,27 @@ make build
 ./scripts/uninstall.sh --prefix /opt/ded
 ```
 
+### Empacotamento `.deb` (Debian/Ubuntu)
+
+Gera um pacote `.deb` pronto para distribuir (com binário em `/usr/bin/ded`, fontes, shaders, ícones `hicolor`, atalho `.desktop` e dependências dinâmicas resolvidas via `dpkg-shlibdeps`):
+
+```bash
+# Gera dist/ded_0.1.0_amd64.deb (usa container Debian automaticamente fora do Debian/Ubuntu)
+./scripts/package-deb.sh --version 0.1.0
+# ou:
+make deb
+
+# Opções explícitas:
+./scripts/package-deb.sh --podman --image debian:bookworm
+./scripts/package-deb.sh --docker --image ubuntu:24.04
+./scripts/package-deb.sh --native   # quando executado diretamente em Debian/Ubuntu
+```
+
+No Debian/Ubuntu dos colegas, basta instalar com:
+```bash
+sudo apt install ./ded_0.1.0_amd64.deb
+```
+
 ## Uso e Recursos
 
 ```bash

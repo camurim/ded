@@ -29,7 +29,7 @@ SRC := src/main.c \
 
 TARGET := ded
 
-.PHONY: all build run install install-user uninstall uninstall-user clean
+.PHONY: all build run install install-user uninstall uninstall-user deb clean
 
 all: build
 
@@ -72,6 +72,9 @@ uninstall:
 
 uninstall-user:
 	$(MAKE) PREFIX="$(HOME)/.local" uninstall
+
+deb:
+	./scripts/package-deb.sh
 
 clean:
 	rm -f "$(TARGET)"
