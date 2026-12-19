@@ -1,0 +1,101 @@
+name: Gerar Release
+
+on:
+  push:
+    tags:
+      - 'v*' # Dispara ao dar push em tags como v0.1.0, v1.0.0
+
+permissions:
+  contents: write # Necessário para criar a release e anexar os artefatos
+
+jobs:
+  build-linux:
+    name: Build Linux (.deb + .tar.gz)
+    runs-on: ubuntu-22.04 # glibc 2.35 + libglew2.2 (compatível com Debian 12+ e Ubuntu 22.04/24.04+)
+    steps:
+      - name: Baixar código-fonte
+        uses: actions/checkout@v4
+
+      - name: Extrair versão da tag
+        id: meta
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Instalar dependências de build Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config dpkg-dev \
+            libsdl2-dev libglew-dev libfreetype-dev
+
+      - name: Empacotar .deb (Debian/Ubuntu)
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/package-deb.sh --native --version "${{ steps.meta.outputs.version }}" --out dist
+
+      - name: Gerar pacote portátil Linux (.tar.gz)
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          STAGE="ded-${VER}-linux-x86_64"
+          mkdir -p "${STAGE}"
+          cp ded LICENSE README.md "${STAGE}/"
+          cp -r fonts shaders "${STAGE}/"
+          tar -czf "dist/ded_${VER}_linux_x86_64.tar.gz" "${STAGE}"
+          rm -rf "${STAGE}"
+
+      - name: Publicar artefatos Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  build-windows:
+    name: Build Windows x64 (.zip + NSIS setup .exe)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código-fonte
+        uses: actions/checkout@v4
+
+      - name: Extrair versão da tag
+        id: meta
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Instalar NSIS (makensis)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nsis
+
+      - name: Cross-compilar Windows x64 e gerar instalador NSIS
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/package-win64.sh --docker --version "${{ steps.meta.outputs.version }}" --out dist
+
+      - name: Publicar artefatos Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  release:
+    name: Criar GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar artefatos compilados
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Gerar checksums SHA256
+        run: |
+          cd dist
+          sha256sum ded_* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Criar Release e anexar arquivos
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/ded_*
+            dist/SHA256SUMS.txt
