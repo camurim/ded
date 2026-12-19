@@ -28,6 +28,31 @@ typedef struct {
     size_t capacity;
 } Tokens;
 
+typedef enum {
+    EDIT_INSERT,
+    EDIT_DELETE,
+} Edit_Kind;
+
+// A single reversible change to the text buffer.
+// Ops sharing the same `group` are undone/redone together (e.g. "replace selection").
+typedef struct {
+    Edit_Kind kind;
+    size_t pos;
+    String_Builder text;
+    size_t cursor_before;
+    size_t cursor_after;
+    bool selection_before;
+    size_t select_begin_before;
+    Uint32 time;
+    size_t group;
+} Edit_Op;
+
+typedef struct {
+    Edit_Op *items;
+    size_t count;
+    size_t capacity;
+} Edit_Ops;
+
 typedef struct {
     Free_Glyph_Atlas *atlas;
 
@@ -49,15 +74,44 @@ typedef struct {
     Uint32 last_stroke;
 
     String_Builder clipboard;
+
+    // Undo/redo history
+    Edit_Ops undo;
+    Edit_Ops redo;
+    size_t action_id;
+    bool undo_disabled; // e.g. while streaming code in Hacker Typer mode
+
+    bool dirty;      // unsaved changes
+    float scroll_y;  // manual vertical camera offset (mouse wheel), in world units
 } Editor;
 
 Errno editor_save_as(Editor *editor, const char *file_path);
-Errno editor_save(const Editor *editor);
+Errno editor_save(Editor *editor);
 Errno editor_load_from_file(Editor *editor, const char *file_path);
 void editor_reset_for_stream(Editor *editor, const char *file_path);
 
 void editor_backspace(Editor *editor);
 void editor_delete(Editor *editor);
+void editor_delete_word_left(Editor *e);
+void editor_delete_word_right(Editor *e);
+void editor_delete_selection(Editor *e);
+void editor_insert_newline(Editor *e);
+void editor_indent_lines(Editor *e, bool unindent);
+void editor_insert_indent(Editor *e);
+bool editor_selection_spans_lines(const Editor *e);
+
+bool editor_has_selection(const Editor *e);
+void editor_selection_range(const Editor *e, size_t *begin, size_t *end);
+bool editor_collapse_selection(Editor *e, int direction);
+void editor_select_all(Editor *e);
+void editor_select_word_at(Editor *e, size_t pos);
+void editor_select_line_at(Editor *e, size_t pos);
+size_t editor_position_from_screen(const Editor *e, const Free_Glyph_Atlas *atlas,
+                                   const Simple_Renderer *sr, float mouse_x, float mouse_y);
+
+void editor_undo(Editor *e);
+void editor_redo(Editor *e);
+void editor_clear_history(Editor *e);
 size_t editor_cursor_row(const Editor *e);
 
 void editor_move_line_up(Editor *e);
@@ -84,6 +138,7 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
 void editor_update_selection(Editor *e, bool shift);
 void editor_clipboard_copy(Editor *e);
 void editor_clipboard_paste(Editor *e);
+void editor_clipboard_cut(Editor *e);
 void editor_start_search(Editor *e);
 void editor_stop_search(Editor *e);
 bool editor_search_matches_at(Editor *e, size_t pos);

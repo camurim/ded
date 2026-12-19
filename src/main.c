@@ -107,15 +107,16 @@ static void update_window_title(SDL_Window *window, const Editor *ed, const Effe
         ? ed->file_path.items
         : NULL;
 
+    const char *dirty_mark = ed->dirty ? "*" : "";
     if (hacker && hacker->active) {
         size_t idx = hacker->queue.count > 0 ? (hacker->current_file_index + 1) : 0;
         snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s",
                  idx, hacker->queue.count, hacker->chunk_size,
                  path ? path : "(empty)", lang_name, fx_buf);
     } else if (path) {
-        snprintf(title, sizeof(title), "ded - %s [%s] | %s", path, lang_name, fx_buf);
+        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s", path, dirty_mark, lang_name, fx_buf);
     } else {
-        snprintf(title, sizeof(title), "ded [%s] | %s", lang_name, fx_buf);
+        snprintf(title, sizeof(title), "ded%s [%s] | %s", dirty_mark, lang_name, fx_buf);
     }
     SDL_SetWindowTitle(window, title);
 }
@@ -138,6 +139,7 @@ static void cycle_editor_language(Editor *ed, SDL_Window *window, const Effects_
 static void ht_begin_current_file_in_editor(SDL_Window *window, Uint32 now)
 {
     const char *path = ht_current_path(&ht);
+    editor.undo_disabled = true;
     editor_reset_for_stream(&editor, path);
     sr.camera_pos = vec2f(0.0f, 0.0f);
     fx_on_file_open(&fx, now);
@@ -189,6 +191,7 @@ static void ht_toggle_mode(SDL_Window *window, Uint32 now)
 {
     if (ht.active) {
         ht.active = false;
+        editor.undo_disabled = false;
         printf("Hacker Typer mode: OFF\n");
         update_window_title(window, &editor, &fx, &ht);
         return;
@@ -487,6 +490,8 @@ int main(int argc, char **argv)
 
     bool quit = false;
     bool file_browser = false;
+    bool mouse_selecting = false;
+    bool prev_dirty = editor.dirty;
     while (!quit) {
         const Uint32 start = SDL_GetTicks();
         SDL_Event event = {0};
@@ -540,6 +545,7 @@ int main(int argc, char **argv)
                                         flash_error("Could not open file %s: %s", file_path, strerror(err));
                                     } else {
                                         ht.active = false;
+                                        editor.undo_disabled = false;
                                         fx_on_file_open(&fx, SDL_GetTicks());
                                         update_window_title(window, &editor, &fx, &ht);
                                         file_browser = false;
@@ -663,19 +669,68 @@ int main(int argc, char **argv)
                         break;
                     }
                 } else {
+                    const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
+                    const bool ctrl  = (mod & KMOD_CTRL) != 0;
+                    const bool shift = (mod & KMOD_SHIFT) != 0;
+
                     switch (event.key.keysym.sym) {
                     case SDLK_q: {
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        if (ctrl) {
                             quit = true;
+                        }
+                    } break;
+
+                    case SDLK_s: {
+                        if (ctrl) {
+                            if (editor.file_path.count > 0) {
+                                err = editor_save(&editor);
+                                if (err != 0) {
+                                    flash_error("Could not save currently edited file: %s", strerror(err));
+                                } else {
+                                    update_window_title(window, &editor, &fx, &ht);
+                                }
+                            } else {
+                                flash_error("Nowhere to save the text");
+                            }
+                        }
+                    } break;
+
+                    case SDLK_z: {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
+                            if (shift) {
+                                editor_redo(&editor);
+                            } else {
+                                editor_undo(&editor);
+                            }
+                            editor.last_stroke = SDL_GetTicks();
+                        }
+                    } break;
+
+                    case SDLK_y: {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
+                            editor_redo(&editor);
+                            editor.last_stroke = SDL_GetTicks();
+                        }
+                    } break;
+
+                    case SDLK_x: {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
+                            editor_clipboard_cut(&editor);
+                            editor.last_stroke = SDL_GetTicks();
                         }
                     } break;
 
                     case SDLK_F4: {
                         ht_toggle_mode(window, SDL_GetTicks());
                     } break;
+
                     case SDLK_HOME: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        if (ctrl) {
                             editor_move_to_begin(&editor);
                         } else {
                             editor_move_to_line_begin(&editor);
@@ -684,8 +739,9 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_END: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        if (ctrl) {
                             editor_move_to_end(&editor);
                         } else {
                             editor_move_to_line_end(&editor);
@@ -693,8 +749,27 @@ int main(int argc, char **argv)
                         editor.last_stroke = SDL_GetTicks();
                     } break;
 
+                    case SDLK_PAGEUP: {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        for (int i = 0; i < 20; ++i) editor_move_line_up(&editor);
+                        editor.last_stroke = SDL_GetTicks();
+                    } break;
+
+                    case SDLK_PAGEDOWN: {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        for (int i = 0; i < 20; ++i) editor_move_line_down(&editor);
+                        editor.last_stroke = SDL_GetTicks();
+                    } break;
+
                     case SDLK_BACKSPACE: {
-                        editor_backspace(&editor);
+                        editor.scroll_y = 0.0f;
+                        if (ctrl) {
+                            editor_delete_word_left(&editor);
+                        } else {
+                            editor_backspace(&editor);
+                        }
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
@@ -704,6 +779,8 @@ int main(int argc, char **argv)
                             err = editor_save(&editor);
                             if (err != 0) {
                                 flash_error("Could not save currently edited file: %s", strerror(err));
+                            } else {
+                                update_window_title(window, &editor, &fx, &ht);
                             }
                         } else {
                             // TODO: ask the user for the path to save to in this situation
@@ -764,10 +841,11 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_RETURN: {
+                        editor.scroll_y = 0.0f;
                         if (editor.searching) {
                             editor_stop_search(&editor);
                         } else {
-                            editor_insert_char(&editor, '\n');
+                            editor_insert_newline(&editor);
                             Uint32 now = SDL_GetTicks();
                             editor.last_stroke = now;
                             fx_on_newline(&fx, editor_cursor_world_pos(&editor, &atlas), now);
@@ -776,13 +854,19 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_DELETE: {
-                        editor_delete(&editor);
+                        editor.scroll_y = 0.0f;
+                        if (ctrl) {
+                            editor_delete_word_right(&editor);
+                        } else {
+                            editor_delete(&editor);
+                        }
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
 
                     case SDLK_f: {
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
                             editor_start_search(&editor);
                         }
                     }
@@ -790,50 +874,50 @@ int main(int argc, char **argv)
 
                     case SDLK_ESCAPE: {
                         editor_stop_search(&editor);
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
+                        editor_update_selection(&editor, shift);
                     }
                     break;
 
                     case SDLK_a: {
-                        if (event.key.keysym.mod & KMOD_CTRL) {
-                            editor.selection = true;
-                            editor.select_begin = 0;
-                            editor.cursor = editor.data.count;
+                        if (ctrl) {
+                            editor_select_all(&editor);
                         }
                     }
                     break;
 
                     case SDLK_TAB: {
-                        // TODO: indent on Tab instead of just inserting 4 spaces at the cursor
-                        // That is insert the spaces at the beginning of the line. Shift+TAB should
-                        // do unindent, that is remove 4 spaces from the beginning of the line.
-                        // TODO: customizable indentation style
-                        // - tabs/spaces
-                        // - tab width
-                        // - etc.
-                        for (size_t i = 0; i < 4; ++i) {
-                            editor_insert_char(&editor, ' ');
+                        editor.scroll_y = 0.0f;
+                        if (shift) {
+                            editor_indent_lines(&editor, true);
+                        } else if (editor_selection_spans_lines(&editor)) {
+                            editor_indent_lines(&editor, false);
+                        } else {
+                            editor_insert_indent(&editor);
                         }
+                        editor.last_stroke = SDL_GetTicks();
                     }
                     break;
 
                     case SDLK_c: {
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        if (ctrl) {
                             editor_clipboard_copy(&editor);
                         }
                     }
                     break;
 
                     case SDLK_v: {
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
                             editor_clipboard_paste(&editor);
+                            editor.last_stroke = SDL_GetTicks();
                         }
                     }
                     break;
 
                     case SDLK_UP: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        if (ctrl) {
                             editor_move_paragraph_up(&editor);
                         } else {
                             editor_move_line_up(&editor);
@@ -843,8 +927,9 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_DOWN: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
+                        editor.scroll_y = 0.0f;
+                        editor_update_selection(&editor, shift);
+                        if (ctrl) {
                             editor_move_paragraph_down(&editor);
                         } else {
                             editor_move_line_down(&editor);
@@ -854,27 +939,98 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_LEFT: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
-                            editor_move_word_left(&editor);
+                        editor.scroll_y = 0.0f;
+                        if (!shift && !ctrl && editor_collapse_selection(&editor, -1)) {
+                            // Collapsed selection to left edge
                         } else {
-                            editor_move_char_left(&editor);
+                            editor_update_selection(&editor, shift);
+                            if (ctrl) {
+                                editor_move_word_left(&editor);
+                            } else {
+                                editor_move_char_left(&editor);
+                            }
                         }
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
 
                     case SDLK_RIGHT: {
-                        editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
-                        if (event.key.keysym.mod & KMOD_CTRL) {
-                            editor_move_word_right(&editor);
+                        editor.scroll_y = 0.0f;
+                        if (!shift && !ctrl && editor_collapse_selection(&editor, +1)) {
+                            // Collapsed selection to right edge
                         } else {
-                            editor_move_char_right(&editor);
+                            editor_update_selection(&editor, shift);
+                            if (ctrl) {
+                                editor_move_word_right(&editor);
+                            } else {
+                                editor_move_char_right(&editor);
+                            }
                         }
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
                     }
+                }
+            }
+            break;
+
+            case SDL_MOUSEBUTTONDOWN: {
+                if (!file_browser && !ht.active && event.button.button == SDL_BUTTON_LEFT) {
+                    size_t pos = editor_position_from_screen(
+                        &editor, &atlas, &sr,
+                        (float)event.button.x, (float)event.button.y);
+                    editor_stop_search(&editor);
+                    bool shift = (SDL_GetModState() & KMOD_SHIFT) != 0;
+                    if (event.button.clicks >= 3) {
+                        editor_select_line_at(&editor, pos);
+                        mouse_selecting = false;
+                    } else if (event.button.clicks == 2) {
+                        editor_select_word_at(&editor, pos);
+                        mouse_selecting = false;
+                    } else {
+                        if (shift) {
+                            editor_update_selection(&editor, true);
+                            editor.cursor = pos;
+                        } else {
+                            editor.selection = false;
+                            editor.select_begin = pos;
+                            editor.cursor = pos;
+                        }
+                        mouse_selecting = true;
+                    }
+                    editor.last_stroke = SDL_GetTicks();
+                }
+            }
+            break;
+
+            case SDL_MOUSEMOTION: {
+                if (mouse_selecting && !file_browser && !ht.active) {
+                    size_t pos = editor_position_from_screen(
+                        &editor, &atlas, &sr,
+                        (float)event.motion.x, (float)event.motion.y);
+                    editor.cursor = pos;
+                    editor.selection = (editor.select_begin != editor.cursor);
+                    editor.last_stroke = SDL_GetTicks();
+                }
+            }
+            break;
+
+            case SDL_MOUSEBUTTONUP: {
+                if (event.button.button == SDL_BUTTON_LEFT) {
+                    mouse_selecting = false;
+                }
+            }
+            break;
+
+            case SDL_MOUSEWHEEL: {
+                if (!file_browser && !ht.active) {
+                    editor.scroll_y += (float)event.wheel.y * FREE_GLYPH_FONT_SIZE * 2.5f;
+                    // Clamp scroll offset relative to document height
+                    float cursor_y = editor_cursor_world_pos(&editor, &atlas).y;
+                    float top_limit = -cursor_y;
+                    float bottom_limit = -(float)editor.lines.count * FREE_GLYPH_FONT_SIZE - cursor_y;
+                    if (editor.scroll_y > top_limit) editor.scroll_y = top_limit;
+                    if (editor.scroll_y < bottom_limit) editor.scroll_y = bottom_limit;
                 }
             }
             break;
@@ -889,6 +1045,7 @@ int main(int argc, char **argv)
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
                     if (text_len > 0) {
+                        editor.scroll_y = 0.0f;
                         editor_insert_buf(&editor, (char *)text, text_len);
                         Uint32 now = SDL_GetTicks();
                         editor.last_stroke = now;
@@ -899,6 +1056,11 @@ int main(int argc, char **argv)
             }
             break;
             }
+        }
+
+        if (editor.dirty != prev_dirty) {
+            prev_dirty = editor.dirty;
+            update_window_title(window, &editor, &fx, &ht);
         }
 
         int w, h;

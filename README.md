@@ -95,11 +95,10 @@ ded --hacker-dir /caminho/para/projeto --hacker-chunk 3 --fx all
 ```
 
 ### Atalhos em Tempo Real
-- `F2`: Salvar arquivo | `F3`: Explorador de arquivos | `F4`: Alternar modo Hacker Typer
-- `F5`: Recarregar shaders (incluindo pós-processamento) | `F6`: Alternar linguagem
-- `F7`: Glitch | `F8`: CRT / Phosphor Glow | `F9`: Pulso de cursor & WPM | `F10`: Transição Decrypt
-- `F11` / `F12`: Diminuir / Aumentar intensidade dos efeitos
-- No modo Hacker Typer: qualquer tecla imprimível / `Enter` revela o próximo chunk; `Tab` / `Ctrl+N` vai para o próximo arquivo; `Ctrl+P` volta; `Ctrl+[` / `Ctrl+]` ajusta o tamanho do chunk; `Esc` / `Ctrl+Q` sai.
+- **Edição padrão:** `Ctrl+S` / `F2` (Salvar) | `Ctrl+Z` (Desfazer) | `Ctrl+Y` / `Ctrl+Shift+Z` (Refazer) | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (Recortar/Copiar/Colar) | `Ctrl+A` (Selecionar tudo) | `Ctrl+Backspace` / `Ctrl+Delete` (Apagar palavra) | `Tab` / `Shift+Tab` (Indentar/Desindentar) | `Home` inteligente | `PageUp` / `PageDown` | Mouse (clique, arrastar seleção, duplo-clique palavra, triplo-clique linha, scroll)
+- **Editor e Efeitos:** `F3`: Explorador de arquivos | `F4`: Alternar modo Hacker Typer | `F5`: Recarregar shaders | `F6`: Alternar linguagem
+- `F7`: Glitch | `F8`: CRT / Phosphor Glow | `F9`: Pulso de cursor & WPM | `F10`: Transição Decrypt | `F11` / `F12`: Intensidade -/+
+- **Modo Hacker Typer:** qualquer tecla imprimível / `Enter` revela o próximo chunk; `Tab` / `Ctrl+N` próximo arquivo; `Ctrl+P` anterior; `Ctrl+[` / `Ctrl+]` tamanho do chunk; `Esc` / `Ctrl+Q` sai.
 
 ## Windows MSVC
 
