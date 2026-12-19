@@ -500,12 +500,19 @@ typedef struct {
     const char *desc;
 } Help_Entry;
 
+static float measure_cstr_width(Free_Glyph_Atlas *atlas_ptr, const char *s)
+{
+    Vec2f p = vec2fs(0.0f);
+    free_glyph_atlas_measure_line_sized(atlas_ptr, s, strlen(s), &p);
+    return p.x;
+}
+
 static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
 {
     if (!show_help_overlay || w <= 0 || h <= 0) return;
 
     static const Help_Entry left_col[] = {
-        { NULL, "EDICAO & ARQUIVO" },
+        { NULL, "EDIÇÃO & ARQUIVO" },
         { "Ctrl+S / F2",     "Salvar arquivo" },
         { "Ctrl+Shift+S",    "Salvar como (ou Shift+F2)" },
         { "Ctrl+Z / Ctrl+Y", "Desfazer / Refazer" },
@@ -523,85 +530,123 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { NULL, "EFEITOS & LINGUAGEM" },
         { "F5",              "Recarregar shaders ao vivo" },
         { "F6",              "Alternar linguagem de sintaxe" },
-        { "F7",              "Glitch (aberracao + tremor)" },
+        { "F7",              "Glitch (aberração + tremor)" },
         { "F8",              "CRT / Phosphor Glow / Scanlines" },
-        { "F9",              "Pulso do cursor & particulas" },
-        { "F10",             "Transicao Decrypt / Scramble" },
+        { "F9",              "Pulso do cursor & partículas" },
+        { "F10",             "Transição Decrypt / Scramble" },
         { "F11 / F12",       "Intensidade dos efeitos (- / +)" },
         { NULL, "HACKER TYPER" },
         { "F4",              "Alternar (no F3: item selecionado)" },
         { "Shift+F4",        "Digitar caminho (no F3: pasta atual)" },
-        { "Tab / Ctrl+N/P",  "Proximo / anterior arquivo" },
+        { "Tab / Ctrl+N/P",  "Próximo / anterior arquivo" },
         { "Ctrl+[ / Ctrl+]", "Tamanho do chunk (- / +)" },
     };
+
+    const size_t left_count  = sizeof(left_col) / sizeof(left_col[0]);
+    const size_t right_count = sizeof(right_col) / sizeof(right_col[0]);
+    const size_t max_rows    = left_count > right_count ? left_count : right_count;
+
+    // Measure exact glyph widths so columns never overlap or clip at any resolution
+    float left_key_w = 0.0f, left_desc_w = 0.0f;
+    for (size_t i = 0; i < left_count; ++i) {
+        if (left_col[i].key) {
+            float kw = measure_cstr_width(atlas_ptr, left_col[i].key);
+            float dw = measure_cstr_width(atlas_ptr, left_col[i].desc);
+            if (kw > left_key_w) left_key_w = kw;
+            if (dw > left_desc_w) left_desc_w = dw;
+        }
+    }
+
+    float right_key_w = 0.0f, right_desc_w = 0.0f;
+    for (size_t i = 0; i < right_count; ++i) {
+        if (right_col[i].key) {
+            float kw = measure_cstr_width(atlas_ptr, right_col[i].key);
+            float dw = measure_cstr_width(atlas_ptr, right_col[i].desc);
+            if (kw > right_key_w) right_key_w = kw;
+            if (dw > right_desc_w) right_desc_w = dw;
+        }
+    }
+
+    const float pad_x     = 72.0f;
+    const float key_gap   = 56.0f;
+    const float col_gap   = 112.0f;
+    const float row_step  = 80.0f;
+    const float header_h  = 140.0f;
+    const float pad_bot   = 72.0f;
+
+    const float left_col_w  = left_key_w + key_gap + left_desc_w;
+    const float right_col_w = right_key_w + key_gap + right_desc_w;
+    const float card_w      = pad_x + left_col_w + col_gap + right_col_w + pad_x;
+    const float card_h      = header_h + (float)max_rows * row_step + pad_bot;
 
     Vec2f saved_pos = sr_ptr->camera_pos;
     Vec2f saved_shake = sr_ptr->camera_shake;
     float saved_scale = sr_ptr->camera_scale;
 
-    const float card_w = 2280.0f;
-    const float card_h = 1220.0f;
-    float scale_x = (float)w / (card_w + 120.0f);
-    float scale_y = (float)h / (card_h + 120.0f);
+    float scale_x = ((float)w * 0.92f) / card_w;
+    float scale_y = ((float)h * 0.90f) / card_h;
     float scale = scale_x < scale_y ? scale_x : scale_y;
-    if (scale < 0.2f) scale = 0.2f;
-    if (scale > 0.65f) scale = 0.65f;
+    if (scale < 0.08f) scale = 0.08f;
+    if (scale > 0.60f) scale = 0.60f;
 
     sr_ptr->resolution = vec2f((float)w, (float)h);
     sr_ptr->camera_pos = vec2f(0.0f, 0.0f);
     sr_ptr->camera_shake = vec2fs(0.0f);
     sr_ptr->camera_scale = scale;
 
-    float left = -card_w * 0.5f;
+    float left   = -card_w * 0.5f;
+    float right  =  card_w * 0.5f;
     float bottom = -card_h * 0.5f;
-    float top = card_h * 0.5f;
+    float top    =  card_h * 0.5f;
+
+    float left_x    = left + pad_x;
+    float divider_x = left_x + left_col_w + col_gap * 0.5f;
+    float right_x   = left_x + left_col_w + col_gap;
 
     // Dim full screen backdrop + centered card + gold header accent
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
     simple_renderer_solid_rect(sr_ptr, vec2f(-w / scale, -h / scale), vec2f(2.0f * w / scale, 2.0f * h / scale), hex_to_vec4f(0x08090DCC));
     simple_renderer_solid_rect(sr_ptr, vec2f(left, bottom), vec2f(card_w, card_h), hex_to_vec4f(0x13151CF5));
-    simple_renderer_solid_rect(sr_ptr, vec2f(left, top - 6.0f), vec2f(card_w, 6.0f), hex_to_vec4f(0xFFDD33FF));
-    simple_renderer_solid_rect(sr_ptr, vec2f(left + 48.0f, top - 116.0f), vec2f(card_w - 96.0f, 2.0f), hex_to_vec4f(0x2A2F3DFF));
-    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bottom + 90.0f), vec2f(2.0f, card_h - 230.0f), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left, top - 8.0f), vec2f(card_w, 8.0f), hex_to_vec4f(0xFFDD33FF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left_x, top - header_h + 16.0f), vec2f(card_w - 2.0f * pad_x, 3.0f), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(divider_x, bottom + pad_bot), vec2f(3.0f, card_h - header_h - pad_bot), hex_to_vec4f(0x2A2F3DFF));
     simple_renderer_flush(sr_ptr);
 
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
-    const char *title = "DED - ATALHOS RAPIDOS";
-    Vec2f tpos = vec2f(left + 56.0f, top - 92.0f);
+    const char *title = "DED - ATALHOS RÁPIDOS";
+    Vec2f tpos = vec2f(left_x, top - 94.0f);
     free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, title, strlen(title), &tpos, hex_to_vec4f(0xFFDD33FF));
 
     const char *close_hint = "[F1 ou Esc para fechar]";
-    Vec2f hpos = vec2f(left + card_w - 760.0f, top - 92.0f);
+    float hint_w = measure_cstr_width(atlas_ptr, close_hint);
+    Vec2f hpos = vec2f(right - pad_x - hint_w, top - 94.0f);
     free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, close_hint, strlen(close_hint), &hpos, hex_to_vec4f(0x8892A8FF));
 
-    const float row_step = 74.0f;
-    const float start_y = top - 196.0f;
-    const float key_col_w = 480.0f;
+    const float start_y = top - header_h - 46.0f;
 
     // Render left column
-    for (size_t i = 0; i < sizeof(left_col) / sizeof(left_col[0]); ++i) {
+    for (size_t i = 0; i < left_count; ++i) {
         float y = start_y - (float)i * row_step;
         if (left_col[i].key == NULL) {
-            Vec2f p = vec2f(left + 56.0f, y);
+            Vec2f p = vec2f(left_x, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].desc, strlen(left_col[i].desc), &p, hex_to_vec4f(0x73C936FF));
         } else {
-            Vec2f pk = vec2f(left + 56.0f, y);
-            Vec2f pd = vec2f(left + 56.0f + key_col_w, y);
+            Vec2f pk = vec2f(left_x, y);
+            Vec2f pd = vec2f(left_x + left_key_w + key_gap, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].key, strlen(left_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].desc, strlen(left_col[i].desc), &pd, hex_to_vec4f(0xE4E4EFFF));
         }
     }
 
     // Render right column
-    const float right_x = 48.0f;
-    for (size_t i = 0; i < sizeof(right_col) / sizeof(right_col[0]); ++i) {
+    for (size_t i = 0; i < right_count; ++i) {
         float y = start_y - (float)i * row_step;
         if (right_col[i].key == NULL) {
             Vec2f p = vec2f(right_x, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].desc, strlen(right_col[i].desc), &p, hex_to_vec4f(0x96A6C8FF));
         } else {
             Vec2f pk = vec2f(right_x, y);
-            Vec2f pd = vec2f(right_x + key_col_w, y);
+            Vec2f pd = vec2f(right_x + right_key_w + key_gap, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].key, strlen(right_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].desc, strlen(right_col[i].desc), &pd, hex_to_vec4f(0xE4E4EFFF));
         }
