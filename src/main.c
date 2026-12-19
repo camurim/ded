@@ -20,6 +20,10 @@
 #include "./simple_renderer.h"
 #include "./common.h"
 #include "./lexer.h"
+#include "./language.h"
+#include "./effects.h"
+#include "./hacker_typer.h"
+#include "./app_icon.h"
 #include "./sv.h"
 
 // TODO: Save file dialog
@@ -51,14 +55,293 @@ static Free_Glyph_Atlas atlas = {0};
 static Simple_Renderer sr = {0};
 static Editor editor = {0};
 static File_Browser fb = {0};
+static Effects_System fx = {0};
+static Hacker_Typer ht = {0};
 
 // TODO: display errors reported via flash_error right in the text editor window somehow
 #define flash_error(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while(0)
 
+static void print_usage(const char *program)
+{
+    printf("Usage: %s [OPTIONS] [file]\n", program);
+    printf("Options:\n");
+    printf("  -l, --lang <name>        Force syntax highlighting language\n");
+    printf("      --list-langs         List all supported languages and extensions\n");
+    printf("      --fx <list>          Enable effects (all, none, glitch, crt, pulse, decrypt)\n");
+    printf("      --fx-intensity <v>   Set effect intensity (0.25 to 2.0, default 1.0)\n");
+    printf("      --hacker-file <path> Start in Hacker Typer mode using a single file\n");
+    printf("      --hacker-dir <path>  Start in Hacker Typer mode scanning a project directory\n");
+    printf("      --hacker <path>      Start in Hacker Typer mode (auto-detects file or dir)\n");
+    printf("      --hacker-chunk <n>   Characters revealed per keystroke (1..16, default 3)\n");
+    printf("  -h, --help               Show this help message\n");
+    printf("Runtime shortcuts:\n");
+    printf("  F4: Toggle Hacker Typer | F5: Reload shaders | F6: Cycle language\n");
+    printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | F10: Decrypt\n");
+    printf("  F11/F12: Decrease/Increase effect intensity\n");
+    printf("Hacker Typer shortcuts:\n");
+    printf("  Any printable key / Enter: Reveal next chunk | Backspace: Undo 1 char\n");
+    printf("  Tab / Ctrl+N: Next file | Ctrl+P: Prev file | Ctrl+[/]: Chunk size -/+\n");
+    printf("  Esc / Ctrl+Q: Quit\n");
+}
+
+static void print_languages(void)
+{
+    printf("Supported languages (%zu):\n", language_count());
+    for (size_t i = 0; i < language_count(); ++i) {
+        const Language_Spec *lang = language_get_by_index(i);
+        printf("  %-12s %-22s exts:", lang->id, lang->display_name);
+        for (size_t j = 0; j < lang->extensions_count; ++j) {
+            printf(" .%s", lang->extensions[j]);
+        }
+        printf("\n");
+    }
+}
+
+static void update_window_title(SDL_Window *window, const Editor *ed, const Effects_System *effects, const Hacker_Typer *hacker)
+{
+    char title[512];
+    char fx_buf[64];
+    fx_format_status(effects, fx_buf, sizeof(fx_buf));
+    const char *lang_name = ed->lang ? ed->lang->display_name : "Plain Text";
+    const char *path = (ed->file_path.count > 0 && ed->file_path.items[0] != '\0')
+        ? ed->file_path.items
+        : NULL;
+
+    if (hacker && hacker->active) {
+        size_t idx = hacker->queue.count > 0 ? (hacker->current_file_index + 1) : 0;
+        snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s",
+                 idx, hacker->queue.count, hacker->chunk_size,
+                 path ? path : "(empty)", lang_name, fx_buf);
+    } else if (path) {
+        snprintf(title, sizeof(title), "ded - %s [%s] | %s", path, lang_name, fx_buf);
+    } else {
+        snprintf(title, sizeof(title), "ded [%s] | %s", lang_name, fx_buf);
+    }
+    SDL_SetWindowTitle(window, title);
+}
+
+static void cycle_editor_language(Editor *ed, SDL_Window *window, const Effects_System *effects, const Hacker_Typer *hacker)
+{
+    size_t count = language_count();
+    size_t next_idx = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (language_get_by_index(i) == ed->lang) {
+            next_idx = (i + 1) % count;
+            break;
+        }
+    }
+    editor_set_language(ed, language_get_by_index(next_idx), true);
+    update_window_title(window, ed, effects, hacker);
+    printf("Language set to: %s\n", ed->lang->display_name);
+}
+
+static void ht_begin_current_file_in_editor(SDL_Window *window, Uint32 now)
+{
+    const char *path = ht_current_path(&ht);
+    editor_reset_for_stream(&editor, path);
+    sr.camera_pos = vec2f(0.0f, 0.0f);
+    fx_on_file_open(&fx, now);
+    update_window_title(window, &editor, &fx, &ht);
+    if (path) {
+        printf("[HACKER %zu/%zu] %s [%s]\n",
+               ht.current_file_index + 1, ht.queue.count, path,
+               editor.lang ? editor.lang->display_name : "Plain Text");
+    }
+}
+
+static void ht_switch_file(SDL_Window *window, int direction, Uint32 now)
+{
+    if (ht.queue.count == 0) return;
+    Errno err = (direction >= 0) ? ht_next_file(&ht) : ht_prev_file(&ht);
+    if (err != 0) {
+        flash_error("Hacker Typer: could not load next file: %s", strerror(err));
+        return;
+    }
+    ht_begin_current_file_in_editor(window, now);
+}
+
+static void ht_feed_keystroke(SDL_Window *window, Uint32 now)
+{
+    if (!ht.active || ht.queue.count == 0) return;
+
+    if (ht_at_file_end(&ht)) {
+        ht_switch_file(window, +1, now);
+    }
+
+    char chunk[128];
+    bool has_newline = false;
+    size_t n = ht_next_chunk(&ht, chunk, sizeof(chunk), &has_newline);
+    if (n == 0) return;
+
+    editor.cursor = editor.data.count;
+    editor_insert_buf(&editor, chunk, n);
+    editor.last_stroke = now;
+
+    Vec2f cpos = editor_cursor_world_pos(&editor, &atlas);
+    if (has_newline) {
+        fx_on_newline(&fx, cpos, now);
+    } else {
+        fx_on_keystroke(&fx, cpos, hex_to_vec4f(0x73C936FF), now);
+    }
+}
+
+static void ht_toggle_mode(SDL_Window *window, Uint32 now)
+{
+    if (ht.active) {
+        ht.active = false;
+        printf("Hacker Typer mode: OFF\n");
+        update_window_title(window, &editor, &fx, &ht);
+        return;
+    }
+
+    if (!ht.initialized) {
+        Errno err = 0;
+        if (editor.file_path.count > 0 && editor.file_path.items[0] != '\0') {
+            err = ht_load_file(&ht, editor.file_path.items);
+        } else {
+            err = ht_load_dir(&ht, ".");
+        }
+        if (err != 0) {
+            flash_error("Could not start Hacker Typer mode: %s", strerror(err));
+            return;
+        }
+    }
+
+    ht.active = true;
+    ht_begin_current_file_in_editor(window, now);
+    printf("Hacker Typer mode: ON (%zu file(s) queued, chunk=%zu)\n", ht.queue.count, ht.chunk_size);
+}
 
 int main(int argc, char **argv)
 {
     Errno err;
+
+    const char *file_path_arg = NULL;
+    const char *lang_arg = NULL;
+    const char *fx_arg = NULL;
+    const char *hacker_file_arg = NULL;
+    const char *hacker_dir_arg = NULL;
+    const char *hacker_auto_arg = NULL;
+    int hacker_chunk_arg = -1;
+    float fx_intensity_arg = -1.0f;
+
+    fx_init(&fx);
+    ht_init(&ht);
+
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "--list-langs") == 0) {
+            print_languages();
+            return 0;
+        } else if (strcmp(argv[i], "-l") == 0 || strcmp(argv[i], "--lang") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: %s requires a language name\n", argv[i]);
+                return 1;
+            }
+            lang_arg = argv[++i];
+        } else if (strncmp(argv[i], "--lang=", 7) == 0) {
+            lang_arg = argv[i] + 7;
+        } else if (strcmp(argv[i], "--fx") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --fx requires a comma-separated list (e.g. all, none, glitch,crt,pulse,decrypt)\n");
+                return 1;
+            }
+            fx_arg = argv[++i];
+        } else if (strncmp(argv[i], "--fx=", 5) == 0) {
+            fx_arg = argv[i] + 5;
+        } else if (strcmp(argv[i], "--fx-intensity") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --fx-intensity requires a float value (0.25..2.0)\n");
+                return 1;
+            }
+            fx_intensity_arg = (float)atof(argv[++i]);
+        } else if (strncmp(argv[i], "--fx-intensity=", 15) == 0) {
+            fx_intensity_arg = (float)atof(argv[i] + 15);
+        } else if (strcmp(argv[i], "--hacker-file") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --hacker-file requires a file path\n");
+                return 1;
+            }
+            hacker_file_arg = argv[++i];
+        } else if (strncmp(argv[i], "--hacker-file=", 14) == 0) {
+            hacker_file_arg = argv[i] + 14;
+        } else if (strcmp(argv[i], "--hacker-dir") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --hacker-dir requires a directory path\n");
+                return 1;
+            }
+            hacker_dir_arg = argv[++i];
+        } else if (strncmp(argv[i], "--hacker-dir=", 13) == 0) {
+            hacker_dir_arg = argv[i] + 13;
+        } else if (strcmp(argv[i], "--hacker") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --hacker requires a file or directory path\n");
+                return 1;
+            }
+            hacker_auto_arg = argv[++i];
+        } else if (strncmp(argv[i], "--hacker=", 9) == 0) {
+            hacker_auto_arg = argv[i] + 9;
+        } else if (strcmp(argv[i], "--hacker-chunk") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --hacker-chunk requires an integer (1..16)\n");
+                return 1;
+            }
+            hacker_chunk_arg = atoi(argv[++i]);
+        } else if (strncmp(argv[i], "--hacker-chunk=", 15) == 0) {
+            hacker_chunk_arg = atoi(argv[i] + 15);
+        } else if (argv[i][0] == '-') {
+            fprintf(stderr, "ERROR: Unknown option `%s`\n", argv[i]);
+            print_usage(argv[0]);
+            return 1;
+        } else {
+            file_path_arg = argv[i];
+        }
+    }
+
+    if (hacker_chunk_arg > 0) {
+        ht_set_chunk_size(&ht, (size_t)hacker_chunk_arg);
+    }
+
+    if (hacker_auto_arg != NULL) {
+        File_Type ft = FT_OTHER;
+        err = type_of_file(hacker_auto_arg, &ft);
+        if (err != 0) {
+            fprintf(stderr, "ERROR: Could not inspect `%s`: %s\n", hacker_auto_arg, strerror(err));
+            return 1;
+        }
+        if (ft == FT_DIRECTORY) {
+            hacker_dir_arg = hacker_auto_arg;
+        } else if (ft == FT_REGULAR) {
+            hacker_file_arg = hacker_auto_arg;
+        } else {
+            fprintf(stderr, "ERROR: `%s` is neither a regular file nor a directory\n", hacker_auto_arg);
+            return 1;
+        }
+    }
+
+    if (fx_arg != NULL) {
+        if (!fx_parse_spec(&fx, fx_arg)) {
+            fprintf(stderr, "ERROR: Invalid --fx value `%s`. Expected comma-separated: all, none, glitch, crt, pulse, decrypt\n", fx_arg);
+            return 1;
+        }
+    }
+    if (fx_intensity_arg > 0.0f) {
+        fx_set_intensity(&fx, fx_intensity_arg);
+    }
+
+    if (lang_arg != NULL) {
+        const Language_Spec *forced = language_find_by_name(lang_arg);
+        if (forced == NULL) {
+            fprintf(stderr, "ERROR: Unknown language `%s`. Use --list-langs to see supported languages.\n", lang_arg);
+            return 1;
+        }
+        editor.lang = forced;
+        editor.lang_override = true;
+    } else {
+        editor.lang = language_plain();
+    }
 
     FT_Library library = {0};
 
@@ -69,8 +352,11 @@ int main(int argc, char **argv)
     }
 
     // TODO: users should be able to customize the font
-    // const char *const font_file_path = "./fonts/VictorMono-Regular.ttf";
-    const char *const font_file_path = "./fonts/iosevka-regular.ttf";
+    char font_file_path[1024];
+    if (!resolve_asset_path("fonts/iosevka-regular.ttf", font_file_path, sizeof(font_file_path))) {
+        fprintf(stderr, "ERROR: Could not locate font asset `fonts/iosevka-regular.ttf` (searched CWD, executable dir, ~/.local/share/ded, /usr/local/share/ded, /usr/share/ded)\n");
+        return 1;
+    }
 
     FT_Face face;
     error = FT_New_Face(library, font_file_path, 0, &face);
@@ -89,11 +375,29 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (argc > 1) {
-        const char *file_path = argv[1];
-        err = editor_load_from_file(&editor, file_path);
+    if (hacker_dir_arg != NULL) {
+        err = ht_load_dir(&ht, hacker_dir_arg);
         if (err != 0) {
-            fprintf(stderr, "ERROR: Could not read file %s: %s\n", file_path, strerror(err));
+            fprintf(stderr, "ERROR: Could not scan directory `%s` for Hacker Typer: %s\n",
+                    hacker_dir_arg, strerror(err));
+            return 1;
+        }
+        ht.active = true;
+        printf("Hacker Typer: loaded %zu file(s) from `%s` (chunk=%zu)\n",
+               ht.queue.count, hacker_dir_arg, ht.chunk_size);
+    } else if (hacker_file_arg != NULL) {
+        err = ht_load_file(&ht, hacker_file_arg);
+        if (err != 0) {
+            fprintf(stderr, "ERROR: Could not load file `%s` for Hacker Typer: %s\n",
+                    hacker_file_arg, strerror(err));
+            return 1;
+        }
+        ht.active = true;
+        printf("Hacker Typer: loaded `%s` (chunk=%zu)\n", hacker_file_arg, ht.chunk_size);
+    } else if (file_path_arg != NULL) {
+        err = editor_load_from_file(&editor, file_path_arg);
+        if (err != 0) {
+            fprintf(stderr, "ERROR: Could not read file %s: %s\n", file_path_arg, strerror(err));
             return 1;
         }
     }
@@ -118,6 +422,20 @@ int main(int argc, char **argv)
     if (window == NULL) {
         fprintf(stderr, "ERROR: Could not create SDL window: %s\n", SDL_GetError());
         return 1;
+    }
+
+    {
+        SDL_Surface *icon_surface = SDL_CreateRGBSurfaceWithFormatFrom(
+            (void *)app_icon_rgba,
+            APP_ICON_WIDTH,
+            APP_ICON_HEIGHT,
+            32,
+            APP_ICON_WIDTH * 4,
+            SDL_PIXELFORMAT_RGBA32);
+        if (icon_surface != NULL) {
+            SDL_SetWindowIcon(window, icon_surface);
+            SDL_FreeSurface(icon_surface);
+        }
     }
 
     {
@@ -157,7 +475,15 @@ int main(int argc, char **argv)
     free_glyph_atlas_init(&atlas, face);
 
     editor.atlas = &atlas;
-    editor_retokenize(&editor);
+    if (ht.active) {
+        ht_begin_current_file_in_editor(window, SDL_GetTicks());
+    } else {
+        editor_retokenize(&editor);
+        if (file_path_arg != NULL) {
+            fx_on_file_open(&fx, SDL_GetTicks());
+        }
+        update_window_title(window, &editor, &fx, &ht);
+    }
 
     bool quit = false;
     bool file_browser = false;
@@ -213,6 +539,9 @@ int main(int argc, char **argv)
                                     if (err != 0) {
                                         flash_error("Could not open file %s: %s", file_path, strerror(err));
                                     } else {
+                                        ht.active = false;
+                                        fx_on_file_open(&fx, SDL_GetTicks());
+                                        update_window_title(window, &editor, &fx, &ht);
                                         file_browser = false;
                                     }
                                 }
@@ -231,8 +560,119 @@ int main(int argc, char **argv)
                     }
                     break;
                     }
+                } else if (ht.active) {
+                    Uint32 now = SDL_GetTicks();
+                    switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: {
+                        quit = true;
+                    } break;
+
+                    case SDLK_q: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            quit = true;
+                        }
+                    } break;
+
+                    case SDLK_F3: {
+                        file_browser = true;
+                    } break;
+
+                    case SDLK_F4: {
+                        ht_toggle_mode(window, now);
+                    } break;
+
+                    case SDLK_F5: {
+                        simple_renderer_reload_shaders(&sr);
+                    } break;
+
+                    case SDLK_F6: {
+                        cycle_editor_language(&editor, window, &fx, &ht);
+                    } break;
+
+                    case SDLK_F7: {
+                        fx_toggle(&fx, FX_GLITCH);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F8: {
+                        fx_toggle(&fx, FX_CRT_GLOW);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F9: {
+                        fx_toggle(&fx, FX_CURSOR_PULSE);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F10: {
+                        fx_toggle(&fx, FX_DECRYPT);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F11: {
+                        fx_adjust_intensity(&fx, -0.25f);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F12: {
+                        fx_adjust_intensity(&fx, 0.25f);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_TAB: {
+                        ht_switch_file(window, +1, now);
+                    } break;
+
+                    case SDLK_n: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            ht_switch_file(window, +1, now);
+                        }
+                    } break;
+
+                    case SDLK_p: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            ht_switch_file(window, -1, now);
+                        }
+                    } break;
+
+                    case SDLK_LEFTBRACKET: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            ht_adjust_chunk_size(&ht, -1);
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
+                    } break;
+
+                    case SDLK_RIGHTBRACKET: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            ht_adjust_chunk_size(&ht, +1);
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
+                    } break;
+
+                    case SDLK_BACKSPACE: {
+                        editor_backspace(&editor);
+                        ht_step_back(&ht);
+                        editor.last_stroke = now;
+                    } break;
+
+                    case SDLK_RETURN: {
+                        ht_feed_keystroke(window, now);
+                    } break;
+
+                    default:
+                        break;
+                    }
                 } else {
                     switch (event.key.keysym.sym) {
+                    case SDLK_q: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            quit = true;
+                        }
+                    } break;
+
+                    case SDLK_F4: {
+                        ht_toggle_mode(window, SDL_GetTicks());
+                    } break;
                     case SDLK_HOME: {
                         editor_update_selection(&editor, event.key.keysym.mod & KMOD_SHIFT);
                         if (event.key.keysym.mod & KMOD_CTRL) {
@@ -282,12 +722,55 @@ int main(int argc, char **argv)
                     }
                     break;
 
+                    case SDLK_F6: {
+                        cycle_editor_language(&editor, window, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F7: {
+                        fx_toggle(&fx, FX_GLITCH);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F8: {
+                        fx_toggle(&fx, FX_CRT_GLOW);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F9: {
+                        fx_toggle(&fx, FX_CURSOR_PULSE);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F10: {
+                        fx_toggle(&fx, FX_DECRYPT);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F11: {
+                        fx_adjust_intensity(&fx, -0.25f);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
+                    case SDLK_F12: {
+                        fx_adjust_intensity(&fx, 0.25f);
+                        update_window_title(window, &editor, &fx, &ht);
+                    }
+                    break;
+
                     case SDLK_RETURN: {
                         if (editor.searching) {
                             editor_stop_search(&editor);
                         } else {
                             editor_insert_char(&editor, '\n');
-                            editor.last_stroke = SDL_GetTicks();
+                            Uint32 now = SDL_GetTicks();
+                            editor.last_stroke = now;
+                            fx_on_newline(&fx, editor_cursor_world_pos(&editor, &atlas), now);
                         }
                     }
                     break;
@@ -399,26 +882,39 @@ int main(int argc, char **argv)
             case SDL_TEXTINPUT: {
                 if (file_browser) {
                     // Nothing for now
-                    // Once we have incremental search in the file browser this may become useful
+                } else if (ht.active) {
+                    // Any printable key reveals the next chunk of real source code
+                    ht_feed_keystroke(window, SDL_GetTicks());
                 } else {
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
                     for (size_t i = 0; i < text_len; ++i) {
                         editor_insert_char(&editor, text[i]);
                     }
-                    editor.last_stroke = SDL_GetTicks();
+                    Uint32 now = SDL_GetTicks();
+                    editor.last_stroke = now;
+                    fx_on_keystroke(&fx, editor_cursor_world_pos(&editor, &atlas),
+                                    hex_to_vec4f(0xFFDD33FF), now);
                 }
             }
             break;
             }
         }
 
-        {
-            int w, h;
-            SDL_GetWindowSize(window, &w, &h);
-            // TODO(#19): update the viewport and the resolution only on actual window change
-            glViewport(0, 0, w, h);
-        }
+        int w, h;
+        SDL_GetWindowSize(window, &w, &h);
+        glViewport(0, 0, w, h);
+
+        fx_update(&fx, DELTA_TIME, start);
+        sr.camera_shake = fx.camera_shake;
+
+        float crt_amount = 0.0f;
+        float glitch_amount = 0.0f;
+        float pulse_amount = 0.0f;
+        fx_get_post_params(&fx, &crt_amount, &glitch_amount, &pulse_amount);
+        bool use_post = (crt_amount > 0.001f) || (glitch_amount > 0.001f) || (pulse_amount > 0.001f);
+
+        simple_renderer_begin_post(&sr, w, h, use_post);
 
         Vec4f bg = hex_to_vec4f(0x181818FF);
         glClearColor(bg.x, bg.y, bg.z, bg.w);
@@ -427,8 +923,10 @@ int main(int argc, char **argv)
         if (file_browser) {
             fb_render(&fb, window, &atlas, &sr);
         } else {
-            editor_render(window, &atlas, &sr, &editor);
+            editor_render(window, &atlas, &sr, &editor, &fx);
         }
+
+        simple_renderer_end_post(&sr, crt_amount, glitch_amount, pulse_amount);
 
         SDL_GL_SwapWindow(window);
 
@@ -439,6 +937,7 @@ int main(int argc, char **argv)
         }
     }
 
+    ht_free(&ht);
     return 0;
 }
 

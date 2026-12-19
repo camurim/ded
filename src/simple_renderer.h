@@ -2,6 +2,7 @@
 #define SIMPLE_RENDERER_H_
 
 #include <assert.h>
+#include <stdbool.h>
 
 #define GLEW_STATIC
 #include <GL/glew.h>
@@ -57,9 +58,18 @@ typedef struct {
     float time;
 
     Vec2f camera_pos;
+    Vec2f camera_shake;
     float camera_scale;
     float camera_scale_vel;
     Vec2f camera_vel;
+
+    // Optional FBO post-processing pass
+    GLuint post_fbo;
+    GLuint post_tex;
+    GLuint post_program;
+    int post_w;
+    int post_h;
+    bool post_active;
 } Simple_Renderer;
 
 void simple_renderer_init(Simple_Renderer *sr);
@@ -82,5 +92,8 @@ void simple_renderer_image_rect(Simple_Renderer *sr, Vec2f p, Vec2f s, Vec2f uvp
 void simple_renderer_flush(Simple_Renderer *sr);
 void simple_renderer_sync(Simple_Renderer *sr);
 void simple_renderer_draw(Simple_Renderer *sr);
+
+void simple_renderer_begin_post(Simple_Renderer *sr, int w, int h, bool enable);
+void simple_renderer_end_post(Simple_Renderer *sr, float crt_amount, float glitch_amount, float pulse_amount);
 
 #endif  // SIMPLE_RENDERER_H_

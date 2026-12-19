@@ -1,21 +1,84 @@
-# Dramatic EDitor
+# Dramatic EDitor (`ded`)
 
-**THIS SOFTWARE IS UNFINISHED!!! Don't have any high expectations.**
+Editor de texto cinematográfico em C11 + SDL2 + OpenGL 3.3 + FreeType2, com *syntax highlighting* multi-linguagem, efeitos visuais modulares e modo **Hacker Typer** baseado em código real.
 
-# Quick Start
-
-## Dependencies
+## Dependências
 
 - [SDL2 2.0.9+](https://www.libsdl.org/)
 - [FreeType 2.13.0+](https://freetype.org/)
 - [GLEW 2.1.0+](https://glew.sourceforge.net/)
+- Compilador C11 (`gcc`/`clang`), `make` e `pkg-config`
 
-## POSIX
+## Ciclo de Vida (Build, Run, Install, Uninstall)
 
-```console
-$ ./build.sh
-$ ./ded src/main.c
+Os scripts em `scripts/` e o `Makefile` automatizam todas as etapas e permitem executar o `ded` a partir de **qualquer diretório** (fontes e shaders são resolvidos automaticamente via `DED_DATA_DIR`, diretório atual, `<exe>/../share/ded`, `~/.local/share/ded`, `/usr/local/share/ded` ou `/usr/share/ded`).
+
+### Compilar
+```bash
+./scripts/build.sh
+# ou:
+make build
 ```
+
+### Executar localmente
+```bash
+./scripts/run.sh src/main.c
+# ou:
+./ded src/main.c
+```
+
+### Instalar
+
+- **Nível de usuário (`~/.local/bin/ded` e `~/.local/share/ded`):**
+  ```bash
+  ./scripts/install.sh --user
+  # ou:
+  make install-user
+  ```
+- **Nível de sistema (`/usr/local/bin/ded` e `/usr/local/share/ded`):**
+  ```bash
+  ./scripts/install.sh --system
+  # ou:
+  sudo make install
+  ```
+- **Prefixo personalizado:**
+  ```bash
+  ./scripts/install.sh --prefix /opt/ded
+  ```
+
+### Desinstalar
+
+```bash
+./scripts/uninstall.sh --user    # ou: make uninstall-user
+./scripts/uninstall.sh --system  # ou: sudo make uninstall
+./scripts/uninstall.sh --prefix /opt/ded
+```
+
+## Uso e Recursos
+
+```bash
+# Abrir arquivo com detecção automática de linguagem
+ded caminho/para/arquivo.py
+
+# Forçar linguagem / listar linguagens suportadas
+ded --lang rust arquivo_sem_extensao
+ded --list-langs
+
+# Ativar efeitos cinematográficos e ajustar intensidade (0.25..2.0)
+ded --fx all --fx-intensity 1.2 src/main.c
+ded --fx crt,pulse src/main.c
+
+# Modo Hacker Typer (arquivo único ou diretório de projeto real)
+ded --hacker-file src/editor.c --hacker-chunk 4 --fx all
+ded --hacker-dir /caminho/para/projeto --hacker-chunk 3 --fx all
+```
+
+### Atalhos em Tempo Real
+- `F2`: Salvar arquivo | `F3`: Explorador de arquivos | `F4`: Alternar modo Hacker Typer
+- `F5`: Recarregar shaders (incluindo pós-processamento) | `F6`: Alternar linguagem
+- `F7`: Glitch | `F8`: CRT / Phosphor Glow | `F9`: Pulso de cursor & WPM | `F10`: Transição Decrypt
+- `F11` / `F12`: Diminuir / Aumentar intensidade dos efeitos
+- No modo Hacker Typer: qualquer tecla imprimível / `Enter` revela o próximo chunk; `Tab` / `Ctrl+N` vai para o próximo arquivo; `Ctrl+P` volta; `Ctrl+[` / `Ctrl+]` ajusta o tamanho do chunk; `Esc` / `Ctrl+Q` sai.
 
 ## Windows MSVC
 
@@ -25,7 +88,7 @@ $ ./ded src/main.c
 > .\ded.exe src\main.c
 ```
 
-# Fonts
+## Fontes
 
 - Victor Mono: https://rubjo.github.io/victor-mono/
 - Iosevka: https://github.com/be5invis/Iosevka

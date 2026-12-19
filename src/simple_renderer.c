@@ -7,14 +7,16 @@
 #include "./simple_renderer.h"
 #include "./common.h"
 
-#define vert_shader_file_path "./shaders/simple.vert"
+#define vert_shader_file_path "shaders/simple.vert"
+#define post_vert_shader_file_path "shaders/simple_post.vert"
+#define post_frag_shader_file_path "shaders/simple_post.frag"
 
 static_assert(COUNT_SIMPLE_SHADERS == 4, "The amount of fragment shaders has changed");
 const char *frag_shader_file_paths[COUNT_SIMPLE_SHADERS] = {
-    [SHADER_FOR_COLOR] = "./shaders/simple_color.frag",
-    [SHADER_FOR_IMAGE] = "./shaders/simple_image.frag",
-    [SHADER_FOR_TEXT] = "./shaders/simple_text.frag",
-    [SHADER_FOR_EPICNESS] = "./shaders/simple_epic.frag",
+    [SHADER_FOR_COLOR] = "shaders/simple_color.frag",
+    [SHADER_FOR_IMAGE] = "shaders/simple_image.frag",
+    [SHADER_FOR_TEXT] = "shaders/simple_text.frag",
+    [SHADER_FOR_EPICNESS] = "shaders/simple_epic.frag",
 };
 
 static const char *shader_type_as_cstr(GLuint shader)
@@ -53,17 +55,20 @@ static bool compile_shader_source(const GLchar *source, GLenum shader_type, GLui
 static bool compile_shader_file(const char *file_path, GLenum shader_type, GLuint *shader)
 {
     bool result = true;
+    char resolved_path[1024];
+    resolve_asset_path(file_path, resolved_path, sizeof(resolved_path));
 
     String_Builder source = {0};
-    Errno err = read_entire_file(file_path, &source);
+    Errno err = read_entire_file(resolved_path, &source);
     if (err != 0) {
-        fprintf(stderr, "ERROR: failed to load `%s` shader file: %s\n", file_path, strerror(errno));
+        fprintf(stderr, "ERROR: failed to load `%s` (resolved: `%s`) shader file: %s\n",
+                file_path, resolved_path, strerror(errno));
         return_defer(false);
     }
     sb_append_null(&source);
 
     if (!compile_shader_source(source.items, shader_type, shader)) {
-        fprintf(stderr, "ERROR: failed to compile `%s` shader file\n", file_path);
+        fprintf(stderr, "ERROR: failed to compile `%s` shader file\n", resolved_path);
         return_defer(false);
     }
 defer:
@@ -189,6 +194,20 @@ void simple_renderer_init(Simple_Renderer *sr)
         glDeleteShader(shaders[1]);
     }
     glDeleteShader(shaders[0]);
+
+    // Compile post-processing shader program
+    GLuint post_shaders[2] = {0};
+    if (compile_shader_file(post_vert_shader_file_path, GL_VERTEX_SHADER, &post_shaders[0]) &&
+        compile_shader_file(post_frag_shader_file_path, GL_FRAGMENT_SHADER, &post_shaders[1])) {
+        sr->post_program = glCreateProgram();
+        attach_shaders_to_program(post_shaders, 2, sr->post_program);
+        if (!link_program(sr->post_program, __FILE__, __LINE__)) {
+            glDeleteProgram(sr->post_program);
+            sr->post_program = 0;
+        }
+    }
+    if (post_shaders[0]) glDeleteShader(post_shaders[0]);
+    if (post_shaders[1]) glDeleteShader(post_shaders[1]);
 }
 
 void simple_renderer_reload_shaders(Simple_Renderer *sr)
@@ -220,6 +239,23 @@ void simple_renderer_reload_shaders(Simple_Renderer *sr)
             glDeleteProgram(sr->programs[i]);
             sr->programs[i] = programs[i];
         }
+
+        // Also reload post-processing shader
+        GLuint post_shaders[2] = {0};
+        if (compile_shader_file(post_vert_shader_file_path, GL_VERTEX_SHADER, &post_shaders[0]) &&
+            compile_shader_file(post_frag_shader_file_path, GL_FRAGMENT_SHADER, &post_shaders[1])) {
+            GLuint new_post = glCreateProgram();
+            attach_shaders_to_program(post_shaders, 2, new_post);
+            if (link_program(new_post, __FILE__, __LINE__)) {
+                if (sr->post_program) glDeleteProgram(sr->post_program);
+                sr->post_program = new_post;
+            } else {
+                glDeleteProgram(new_post);
+            }
+        }
+        if (post_shaders[0]) glDeleteShader(post_shaders[0]);
+        if (post_shaders[1]) glDeleteShader(post_shaders[1]);
+
         printf("Reloaded shaders successfully!\n");
     } else {
         for (int i = 0; i < COUNT_SIMPLE_SHADERS; ++i) {
@@ -245,14 +281,9 @@ void simple_renderer_reload_shaders(Simple_Renderer *sr)
 // simple_renderer_vertex() for a potentially large amount of verticies in the first place.
 void simple_renderer_vertex(Simple_Renderer *sr, Vec2f p, Vec4f c, Vec2f uv)
 {
-#if 0
-    // TODO: flush the renderer on vertex buffer overflow instead firing the assert
-    if (sr->verticies_count >= SIMPLE_VERTICIES_CAP) simple_renderer_flush(sr);
-#else
-    // NOTE: it is better to just crash the app in this case until the culling described
-    // above is sorted out.
-    assert(sr->verticies_count < SIMPLE_VERTICIES_CAP);
-#endif
+    if (sr->verticies_count >= SIMPLE_VERTICIES_CAP) {
+        simple_renderer_flush(sr);
+    }
     Simple_Vertex *last = &sr->verticies[sr->verticies_count];
     last->position = p;
     last->color    = c;
@@ -321,7 +352,9 @@ void simple_renderer_set_shader(Simple_Renderer *sr, Simple_Shader shader)
     get_uniform_location(sr->programs[sr->current_shader], sr->uniforms);
     glUniform2f(sr->uniforms[UNIFORM_SLOT_RESOLUTION], sr->resolution.x, sr->resolution.y);
     glUniform1f(sr->uniforms[UNIFORM_SLOT_TIME], sr->time);
-    glUniform2f(sr->uniforms[UNIFORM_SLOT_CAMERA_POS], sr->camera_pos.x, sr->camera_pos.y);
+    glUniform2f(sr->uniforms[UNIFORM_SLOT_CAMERA_POS],
+                sr->camera_pos.x + sr->camera_shake.x,
+                sr->camera_pos.y + sr->camera_shake.y);
     glUniform1f(sr->uniforms[UNIFORM_SLOT_CAMERA_SCALE], sr->camera_scale);
 }
 
@@ -330,4 +363,77 @@ void simple_renderer_flush(Simple_Renderer *sr)
     simple_renderer_sync(sr);
     simple_renderer_draw(sr);
     sr->verticies_count = 0;
+}
+
+static void simple_renderer_ensure_post_fbo(Simple_Renderer *sr, int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    if (sr->post_fbo != 0 && sr->post_w == w && sr->post_h == h) return;
+
+    if (sr->post_fbo == 0) {
+        glGenFramebuffers(1, &sr->post_fbo);
+    }
+    if (sr->post_tex == 0) {
+        glGenTextures(1, &sr->post_tex);
+    }
+
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, sr->post_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, sr->post_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sr->post_tex, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
+
+    sr->post_w = w;
+    sr->post_h = h;
+}
+
+void simple_renderer_begin_post(Simple_Renderer *sr, int w, int h, bool enable)
+{
+    sr->post_active = false;
+    if (!enable || sr->post_program == 0 || w <= 0 || h <= 0) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return;
+    }
+
+    simple_renderer_ensure_post_fbo(sr, w, h);
+    glBindFramebuffer(GL_FRAMEBUFFER, sr->post_fbo);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return;
+    }
+    sr->post_active = true;
+}
+
+void simple_renderer_end_post(Simple_Renderer *sr, float crt_amount, float glitch_amount, float pulse_amount)
+{
+    if (!sr->post_active) return;
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_BLEND);
+
+    glUseProgram(sr->post_program);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, sr->post_tex);
+
+    glUniform1i(glGetUniformLocation(sr->post_program, "u_scene"), 1);
+    glUniform2f(glGetUniformLocation(sr->post_program, "u_resolution"), sr->resolution.x, sr->resolution.y);
+    glUniform1f(glGetUniformLocation(sr->post_program, "u_time"), sr->time);
+    glUniform1f(glGetUniformLocation(sr->post_program, "u_crt_amount"), crt_amount);
+    glUniform1f(glGetUniformLocation(sr->post_program, "u_glitch_amount"), glitch_amount);
+    glUniform1f(glGetUniformLocation(sr->post_program, "u_pulse_amount"), pulse_amount);
+
+    glBindVertexArray(sr->vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // Restore GL_TEXTURE0 (glyph atlas) and blending
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_BLEND);
+    sr->post_active = false;
 }

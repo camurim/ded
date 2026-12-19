@@ -74,6 +74,10 @@ Errno editor_load_from_file(Editor *e, const char *file_path)
 
     e->cursor = 0;
 
+    if (!e->lang_override) {
+        e->lang = language_detect_from_path(file_path);
+    }
+
     editor_retokenize(e);
 
     e->file_path.count = 0;
@@ -81,6 +85,34 @@ Errno editor_load_from_file(Editor *e, const char *file_path)
     sb_append_null(&e->file_path);
 
     return 0;
+}
+
+void editor_reset_for_stream(Editor *e, const char *file_path)
+{
+    e->data.count = 0;
+    e->cursor = 0;
+    e->selection = false;
+    e->searching = false;
+    e->search.count = 0;
+
+    if (!e->lang_override) {
+        e->lang = language_detect_from_path(file_path);
+    }
+
+    e->file_path.count = 0;
+    if (file_path && file_path[0] != '\0') {
+        sb_append_cstr(&e->file_path, file_path);
+        sb_append_null(&e->file_path);
+    }
+
+    editor_retokenize(e);
+}
+
+void editor_set_language(Editor *e, const Language_Spec *lang, bool is_override)
+{
+    e->lang = lang ? lang : language_plain();
+    e->lang_override = is_override;
+    editor_retokenize(e);
 }
 
 size_t editor_cursor_row(const Editor *e)
@@ -217,8 +249,11 @@ void editor_retokenize(Editor *e)
 
     // Syntax Highlighting
     {
+        if (e->lang == NULL) {
+            e->lang = language_plain();
+        }
         e->tokens.count = 0;
-        Lexer l = lexer_new(e->atlas, e->data.items, e->data.count);
+        Lexer l = lexer_new(e->atlas, e->data.items, e->data.count, e->lang);
         Token t = lexer_next(&l);
         while (t.kind != TOKEN_END) {
             da_append(&e->tokens, t);
@@ -255,7 +290,25 @@ const char *editor_line_starts_with_one_of(Editor *e, size_t row, size_t col, co
     return NULL;
 }
 
-void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor)
+Vec2f editor_cursor_world_pos(const Editor *editor, const Free_Glyph_Atlas *atlas)
+{
+    Vec2f cursor_pos = vec2fs(0.0f);
+    if (editor->lines.count == 0) return cursor_pos;
+
+    size_t cursor_row = editor_cursor_row(editor);
+    Line line = editor->lines.items[cursor_row];
+    size_t cursor_col = editor->cursor - line.begin;
+    cursor_pos.y = -((float)cursor_row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
+    cursor_pos.x = free_glyph_atlas_cursor_pos(
+                       atlas,
+                       editor->data.items + line.begin, line.end - line.begin,
+                       vec2f(0.0f, cursor_pos.y),
+                       cursor_col
+                   );
+    return cursor_pos;
+}
+
+void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx)
 {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
@@ -265,11 +318,29 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
     sr->resolution = vec2f(w, h);
     sr->time = (float) SDL_GetTicks() / 1000.0f;
 
+    // Visible vertical world-space bounds for viewport culling
+    float safe_scale = sr->camera_scale > 0.05f ? sr->camera_scale : 0.05f;
+    float half_view_h = (float)h / (2.0f * safe_scale);
+    float view_margin = 2.0f * FREE_GLYPH_FONT_SIZE;
+    float view_min_y = sr->camera_pos.y - half_view_h - view_margin;
+    float view_max_y = sr->camera_pos.y + half_view_h + view_margin;
+
+    Vec2f cursor_pos = editor_cursor_world_pos(editor, atlas);
+
+    // Background effects pass (active line glow, cursor impact wave)
+    if (fx) {
+        fx_render_behind_text(fx, sr, cursor_pos, FREE_GLYPH_FONT_SIZE);
+    }
+
     // Render selection
     {
         simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
         if (editor->selection) {
             for (size_t row = 0; row < editor->lines.count; ++row) {
+                float row_y = -((float)row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
+                if (row_y > view_max_y) continue;
+                if (row_y < view_min_y) break;
+
                 size_t select_begin_chr = editor->select_begin;
                 size_t select_end_chr = editor->cursor;
                 if (select_begin_chr > select_end_chr) {
@@ -287,7 +358,7 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
                 }
 
                 if (select_begin_chr <= select_end_chr) {
-                    Vec2f select_begin_scr = vec2f(0, -((float)row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE);
+                    Vec2f select_begin_scr = vec2f(0, row_y);
                     free_glyph_atlas_measure_line_sized(
                         atlas, editor->data.items + line_chr.begin, select_begin_chr - line_chr.begin,
                         &select_begin_scr);
@@ -305,20 +376,6 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
         simple_renderer_flush(sr);
     }
 
-    Vec2f cursor_pos = vec2fs(0.0f);
-    {
-        size_t cursor_row = editor_cursor_row(editor);
-        Line line = editor->lines.items[cursor_row];
-        size_t cursor_col = editor->cursor - line.begin;
-        cursor_pos.y = -((float)cursor_row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
-        cursor_pos.x = free_glyph_atlas_cursor_pos(
-                           atlas,
-                           editor->data.items + line.begin, line.end - line.begin,
-                           vec2f(0.0, cursor_pos.y),
-                           cursor_col
-                       );
-    }
-
     // Render search
     {
         if (editor->searching) {
@@ -332,31 +389,45 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
         }
     }
 
-    // Render text
+    // Render text (with vertical viewport culling)
     {
         simple_renderer_set_shader(sr, SHADER_FOR_TEXT);
         for (size_t i = 0; i < editor->tokens.count; ++i) {
             Token token = editor->tokens.items[i];
+            if (token.position.y > view_max_y) continue;
+            if (token.position.y < view_min_y) break;
+
             Vec2f pos = token.position;
-            Vec4f color = vec4fs(1);
+            Vec4f color = hex_to_vec4f(0xE4E4EFFF);
             switch (token.kind) {
             case TOKEN_PREPROC:
                 color = hex_to_vec4f(0x95A99FFF);
                 break;
             case TOKEN_KEYWORD:
+            case TOKEN_TAG:
                 color = hex_to_vec4f(0xFFDD33FF);
+                break;
+            case TOKEN_TYPE:
+                color = hex_to_vec4f(0x96A6C8FF);
+                break;
+            case TOKEN_NUMBER:
+                color = hex_to_vec4f(0x9E95C7FF);
                 break;
             case TOKEN_COMMENT:
                 color = hex_to_vec4f(0xCC8C3CFF);
                 break;
             case TOKEN_STRING:
-                color = hex_to_vec4f(0x73c936ff);
+                color = hex_to_vec4f(0x73C936FF);
                 break;
             default:
             {}
             }
-            free_glyph_atlas_render_line_sized(atlas, sr, token.text, token.text_len, &pos, color);
-            // TODO: the max_line_len should be calculated based on what's visible on the screen right now
+            char fx_scratch[1024];
+            const char *render_text = fx
+                ? fx_transform_token_text(fx, token.text, token.text_len, token.position.y,
+                                          view_max_y, view_min_y, fx_scratch, sizeof(fx_scratch))
+                : token.text;
+            free_glyph_atlas_render_line_sized(atlas, sr, render_text, token.text_len, &pos, color);
             if (max_line_len < pos.x) max_line_len = pos.x;
         }
         simple_renderer_flush(sr);
@@ -381,13 +452,21 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
         simple_renderer_flush(sr);
     }
 
+    // Foreground effects pass (cursor sparks / particles)
+    if (fx) {
+        fx_render_over_text(fx, sr);
+    }
+
     // Update camera
     {
+        if (max_line_len < 1.0f) {
+            max_line_len = 1.0f;
+        }
         if (max_line_len > 1000.0f) {
             max_line_len = 1000.0f;
         }
 
-        float target_scale = w/3/(max_line_len*0.75); // TODO: division by 0
+        float target_scale = w/3/(max_line_len*0.75);
 
         Vec2f target = cursor_pos;
         float offset = 0.0f;

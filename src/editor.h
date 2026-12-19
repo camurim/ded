@@ -6,6 +6,8 @@
 #include "free_glyph.h"
 #include "simple_renderer.h"
 #include "lexer.h"
+#include "language.h"
+#include "effects.h"
 
 #include <SDL2/SDL.h>
 
@@ -34,6 +36,9 @@ typedef struct {
     Tokens tokens;
     String_Builder file_path;
 
+    const Language_Spec *lang;
+    bool lang_override;
+
     bool searching;
     String_Builder search;
 
@@ -49,6 +54,7 @@ typedef struct {
 Errno editor_save_as(Editor *editor, const char *file_path);
 Errno editor_save(const Editor *editor);
 Errno editor_load_from_file(Editor *editor, const char *file_path);
+void editor_reset_for_stream(Editor *editor, const char *file_path);
 
 void editor_backspace(Editor *editor);
 void editor_delete(Editor *editor);
@@ -71,8 +77,10 @@ void editor_move_paragraph_down(Editor *e);
 
 void editor_insert_char(Editor *e, char x);
 void editor_insert_buf(Editor *e, char *buf, size_t buf_len);
+void editor_set_language(Editor *e, const Language_Spec *lang, bool is_override);
 void editor_retokenize(Editor *e);
-void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor);
+Vec2f editor_cursor_world_pos(const Editor *editor, const Free_Glyph_Atlas *atlas);
+void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx);
 void editor_update_selection(Editor *e, bool shift);
 void editor_clipboard_copy(Editor *e);
 void editor_clipboard_paste(Editor *e);

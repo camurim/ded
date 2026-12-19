@@ -1,9 +1,11 @@
 #ifndef LEXER_H_
 #define LEXER_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include "./la.h"
 #include "./free_glyph.h"
+#include "./language.h"
 
 typedef enum {
     TOKEN_END = 0,
@@ -18,6 +20,9 @@ typedef enum {
     TOKEN_KEYWORD,
     TOKEN_COMMENT,
     TOKEN_STRING,
+    TOKEN_TYPE,
+    TOKEN_NUMBER,
+    TOKEN_TAG,
 } Token_Kind;
 
 const char *token_kind_name(Token_Kind kind);
@@ -30,6 +35,7 @@ typedef struct {
 } Token;
 
 typedef struct {
+    const Language_Spec *lang;
     Free_Glyph_Atlas *atlas;
     const char *content;
     size_t content_len;
@@ -37,9 +43,13 @@ typedef struct {
     size_t line;
     size_t bol;
     float x;
+
+    bool in_block_comment;
+    char multiline_quote;
+    bool multiline_triple;
 } Lexer;
 
-Lexer lexer_new(Free_Glyph_Atlas *atlas, const char *content, size_t content_len);
+Lexer lexer_new(Free_Glyph_Atlas *atlas, const char *content, size_t content_len, const Language_Spec *lang);
 Token lexer_next(Lexer *l);
 
 #endif // LEXER_H_
