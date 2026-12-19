@@ -110,7 +110,7 @@ ded --hacker-dir /caminho/para/projeto --hacker-chunk 3 --fx all
 ```
 
 ### Atalhos em Tempo Real
-- **Edição padrão:** `Ctrl+S` / `F2` (Salvar) | `Ctrl+Z` (Desfazer) | `Ctrl+Y` / `Ctrl+Shift+Z` (Refazer) | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (Recortar/Copiar/Colar) | `Ctrl+A` (Selecionar tudo) | `Ctrl+Backspace` / `Ctrl+Delete` (Apagar palavra) | `Tab` / `Shift+Tab` (Indentar/Desindentar) | `Home` inteligente | `PageUp` / `PageDown` | Mouse (clique, arrastar seleção, duplo-clique palavra, triplo-clique linha, scroll)
+- **Edição padrão:** `Ctrl+S` / `F2` (Salvar) | `Ctrl+Shift+S` / `Shift+F2` (Salvar como) | `Ctrl+Z` (Desfazer) | `Ctrl+Y` / `Ctrl+Shift+Z` (Refazer) | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` (Recortar/Copiar/Colar) | `Ctrl+A` (Selecionar tudo) | `Ctrl+Backspace` / `Ctrl+Delete` (Apagar palavra) | `Tab` / `Shift+Tab` (Indentar/Desindentar) | `Home` inteligente | `PageUp` / `PageDown` | Mouse (clique, arrastar seleção, duplo-clique palavra, triplo-clique linha, scroll)
 - **Editor e Efeitos:** `F1`: Ajuda rápida de atalhos | `F3`: Explorador de arquivos (`Ctrl+H` ou `.` mostra/oculta arquivos `.`; `F4` inicia Hacker Typer no arquivo/pasta selecionado; `Shift+F4` inicia no diretório atual; `Esc` fecha) | `F4`: Alternar modo Hacker Typer | `Shift+F4`: Abrir prompt para digitar caminho de arquivo/diretório para o Hacker Typer | `F5`: Recarregar shaders | `F6`: Alternar linguagem
 - `F7`: Glitch | `F8`: CRT / Phosphor Glow | `F9`: Pulso de cursor & WPM | `F10`: Transição Decrypt | `F11` / `F12`: Intensidade -/+
 - **Modo Hacker Typer:** qualquer tecla imprimível / `Enter` revela o próximo chunk; `Tab` / `Ctrl+N` próximo arquivo; `Ctrl+P` anterior; `Ctrl+[` / `Ctrl+]` tamanho do chunk; `Esc` / `Ctrl+Q` sai.

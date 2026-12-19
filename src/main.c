@@ -60,8 +60,14 @@ static File_Browser fb = {0};
 static Effects_System fx = {0};
 static Hacker_Typer ht = {0};
 
+typedef enum {
+    PROMPT_HACKER_PATH = 0,
+    PROMPT_SAVE_AS,
+} Prompt_Mode;
+
 typedef struct {
     bool active;
+    Prompt_Mode mode;
     String_Builder input;
     String_Builder error;
 } Path_Prompt;
@@ -297,9 +303,13 @@ static bool ht_start_from_path(SDL_Window *window, const char *raw_path, Uint32 
     return true;
 }
 
-static void path_prompt_open(void)
+static void path_prompt_open(Prompt_Mode mode)
 {
+    if (!path_prompt.active || path_prompt.mode != mode) {
+        path_prompt.input.count = 0;
+    }
     path_prompt.active = true;
+    path_prompt.mode = mode;
     path_prompt.error.count = 0;
 }
 
@@ -307,6 +317,105 @@ static void path_prompt_close(void)
 {
     path_prompt.active = false;
     path_prompt.error.count = 0;
+}
+
+static void extract_base_dir(const char *path, char *out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap == 0) return;
+    out_buf[0] = '\0';
+    if (!path || path[0] == '\0') return;
+
+    const char *last_sep = NULL;
+    for (const char *p = path; *p != '\0'; ++p) {
+        if (*p == '/' || *p == '\\') last_sep = p;
+    }
+    if (!last_sep) return;
+
+    size_t len = (last_sep == path) ? 1 : (size_t)(last_sep - path);
+    if (len >= out_cap) len = out_cap - 1;
+    memcpy(out_buf, path, len);
+    out_buf[len] = '\0';
+}
+
+static bool save_as_from_prompt(SDL_Window *window, const char *raw_input, String_Builder *err_out)
+{
+    if (err_out) err_out->count = 0;
+
+    // Trim leading/trailing whitespace
+    while (raw_input && (*raw_input == ' ' || *raw_input == '\t')) raw_input++;
+    size_t raw_len = raw_input ? strlen(raw_input) : 0;
+    while (raw_len > 0 && (raw_input[raw_len - 1] == ' ' || raw_input[raw_len - 1] == '\t')) raw_len--;
+
+    if (raw_len == 0) {
+        if (err_out) {
+            sb_append_cstr(err_out, "File name cannot be empty");
+            sb_append_null(err_out);
+        }
+        return false;
+    }
+
+    String_Builder clean = {0};
+    sb_append_buf(&clean, raw_input, raw_len);
+    sb_append_null(&clean);
+
+    String_Builder target = {0};
+    bool has_sep = (strchr(clean.items, '/') != NULL) || (strchr(clean.items, '\\') != NULL);
+
+    if (clean.items[0] == '~' && (clean.items[1] == '\0' || clean.items[1] == '/' || clean.items[1] == '\\')) {
+        const char *home = getenv("HOME");
+#ifdef _WIN32
+        if (!home || home[0] == '\0') home = getenv("USERPROFILE");
+#endif
+        if (home && home[0] != '\0') {
+            sb_append_cstr(&target, home);
+            sb_append_cstr(&target, clean.items + 1);
+            sb_append_null(&target);
+        } else {
+            sb_append_cstr(&target, clean.items);
+            sb_append_null(&target);
+        }
+    } else if (!has_sep) {
+        // Filename only -> save in the original file's directory (or current dir)
+        char base_dir[1024] = {0};
+        if (editor.file_path.count > 0 && editor.file_path.items[0] != '\0') {
+            extract_base_dir(editor.file_path.items, base_dir, sizeof(base_dir));
+        }
+        if (base_dir[0] != '\0') {
+            sb_append_cstr(&target, base_dir);
+            if (base_dir[strlen(base_dir) - 1] != '/' && base_dir[strlen(base_dir) - 1] != '\\') {
+                sb_append_cstr(&target, "/");
+            }
+            sb_append_cstr(&target, clean.items);
+            sb_append_null(&target);
+        } else {
+            sb_append_cstr(&target, clean.items);
+            sb_append_null(&target);
+        }
+    } else {
+        // Full or relative path explicitly provided
+        sb_append_cstr(&target, clean.items);
+        sb_append_null(&target);
+    }
+
+    Errno err = editor_save_as(&editor, target.items);
+    if (err != 0) {
+        if (err_out) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Could not save `%s`: %s", target.items, strerror(err));
+            sb_append_cstr(err_out, msg);
+            sb_append_null(err_out);
+        } else {
+            flash_error("Could not save `%s`: %s", target.items, strerror(err));
+        }
+        free(clean.items);
+        free(target.items);
+        return false;
+    }
+
+    update_window_title(window, &editor, &fx, &ht);
+    free(clean.items);
+    free(target.items);
+    return true;
 }
 
 static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
@@ -327,10 +436,13 @@ static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_A
     float bar_y = -2.0f * (float)h;
     float full_w = 2.0f * (float)w;
 
+    bool is_save_as = (pp->mode == PROMPT_SAVE_AS);
+    Vec4f accent = is_save_as ? hex_to_vec4f(0xFFDD33FF) : hex_to_vec4f(0x73C936FF);
+
     // Panel background & accent top border
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
     simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y), vec2f(full_w, bar_h), hex_to_vec4f(0x101218EE));
-    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h - 4.0f), vec2f(full_w, 4.0f), hex_to_vec4f(0x73C936FF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h - 4.0f), vec2f(full_w, 4.0f), accent);
     if (pp->error.count > 0) {
         simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h), vec2f(full_w, 72.0f), hex_to_vec4f(0x3A1214EE));
     }
@@ -338,16 +450,29 @@ static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_A
 
     // Label, input text, and optional error message
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
-    const char *label = "HACKER PATH > ";
+    const char *label = is_save_as ? "SAVE AS > " : "HACKER PATH > ";
     Vec2f text_pos = vec2f(28.0f, bar_y + 30.0f);
-    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, label, strlen(label), &text_pos, hex_to_vec4f(0x73C936FF));
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, label, strlen(label), &text_pos, accent);
 
     if (pp->input.count > 0) {
         free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, pp->input.items, pp->input.count, &text_pos, hex_to_vec4f(0xE4E4EFFF));
     } else {
-        const char *hint = "type file or directory path (Enter to start, Esc to cancel)";
+        char hint_buf[256];
+        if (is_save_as) {
+            char base_dir[128] = {0};
+            if (editor.file_path.count > 0 && editor.file_path.items[0] != '\0') {
+                extract_base_dir(editor.file_path.items, base_dir, sizeof(base_dir));
+            }
+            if (base_dir[0] != '\0') {
+                snprintf(hint_buf, sizeof(hint_buf), "filename (in %s/) or full path (Enter to save, Esc to cancel)", base_dir);
+            } else {
+                snprintf(hint_buf, sizeof(hint_buf), "filename or full path (Enter to save, Esc to cancel)");
+            }
+        } else {
+            snprintf(hint_buf, sizeof(hint_buf), "type file or directory path (Enter to start, Esc to cancel)");
+        }
         Vec2f hint_pos = text_pos;
-        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, hint, strlen(hint), &hint_pos, hex_to_vec4f(0x707585FF));
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, hint_buf, strlen(hint_buf), &hint_pos, hex_to_vec4f(0x707585FF));
     }
 
     if (pp->error.count > 0) {
@@ -382,6 +507,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     static const Help_Entry left_col[] = {
         { NULL, "EDICAO & ARQUIVO" },
         { "Ctrl+S / F2",     "Salvar arquivo" },
+        { "Ctrl+Shift+S",    "Salvar como (ou Shift+F2)" },
         { "Ctrl+Z / Ctrl+Y", "Desfazer / Refazer" },
         { "Ctrl+X / C / V",  "Recortar / Copiar / Colar" },
         { "Ctrl+A / Ctrl+F", "Selecionar tudo / Buscar" },
@@ -795,12 +921,18 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_RETURN: {
-                        // Null-terminate a temporary copy and launch Hacker Typer
+                        // Null-terminate a temporary copy and submit prompt
                         String_Builder submitted = {0};
                         sb_append_buf(&submitted, path_prompt.input.items, path_prompt.input.count);
                         sb_append_null(&submitted);
-                        if (ht_start_from_path(window, submitted.items, SDL_GetTicks(), &path_prompt.error)) {
-                            file_browser = false;
+                        bool ok = false;
+                        if (path_prompt.mode == PROMPT_SAVE_AS) {
+                            ok = save_as_from_prompt(window, submitted.items, &path_prompt.error);
+                        } else {
+                            ok = ht_start_from_path(window, submitted.items, SDL_GetTicks(), &path_prompt.error);
+                            if (ok) file_browser = false;
+                        }
+                        if (ok) {
                             path_prompt_close();
                         }
                         free(submitted.items);
@@ -970,7 +1102,7 @@ int main(int argc, char **argv)
 
                     case SDLK_F4: {
                         if (event.key.keysym.mod & KMOD_SHIFT) {
-                            path_prompt_open();
+                            path_prompt_open(PROMPT_HACKER_PATH);
                         } else {
                             ht_toggle_mode(window, now);
                         }
@@ -1071,15 +1203,15 @@ int main(int argc, char **argv)
 
                     case SDLK_s: {
                         if (ctrl) {
-                            if (editor.file_path.count > 0) {
+                            if (shift || editor.file_path.count == 0) {
+                                path_prompt_open(PROMPT_SAVE_AS);
+                            } else {
                                 err = editor_save(&editor);
                                 if (err != 0) {
                                     flash_error("Could not save currently edited file: %s", strerror(err));
                                 } else {
                                     update_window_title(window, &editor, &fx, &ht);
                                 }
-                            } else {
-                                flash_error("Nowhere to save the text");
                             }
                         }
                     } break;
@@ -1114,7 +1246,7 @@ int main(int argc, char **argv)
 
                     case SDLK_F4: {
                         if (shift) {
-                            path_prompt_open();
+                            path_prompt_open(PROMPT_HACKER_PATH);
                         } else {
                             ht_toggle_mode(window, SDL_GetTicks());
                         }
@@ -1168,16 +1300,15 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_F2: {
-                        if (editor.file_path.count > 0) {
+                        if (shift || editor.file_path.count == 0) {
+                            path_prompt_open(PROMPT_SAVE_AS);
+                        } else {
                             err = editor_save(&editor);
                             if (err != 0) {
                                 flash_error("Could not save currently edited file: %s", strerror(err));
                             } else {
                                 update_window_title(window, &editor, &fx, &ht);
                             }
-                        } else {
-                            // TODO: ask the user for the path to save to in this situation
-                            flash_error("Nowhere to save the text");
                         }
                     }
                     break;

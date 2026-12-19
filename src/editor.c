@@ -665,6 +665,13 @@ Errno editor_save_as(Editor *e, const char *file_path)
     sb_append_cstr(&e->file_path, file_path);
     sb_append_null(&e->file_path);
     e->dirty = false;
+    if (!e->lang_override) {
+        const Language_Spec *detected = language_detect_from_path(file_path);
+        if (detected != e->lang) {
+            e->lang = detected;
+            editor_retokenize(e);
+        }
+    }
     return 0;
 }
 
