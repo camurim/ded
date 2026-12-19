@@ -65,6 +65,7 @@ typedef struct {
 } Path_Prompt;
 
 static Path_Prompt path_prompt = {0};
+static bool show_help_overlay = false;
 
 // TODO: display errors reported via flash_error right in the text editor window somehow
 #define flash_error(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while(0)
@@ -83,6 +84,7 @@ static void print_usage(const char *program)
     printf("      --hacker-chunk <n>   Characters revealed per keystroke (1..16, default 3)\n");
     printf("  -h, --help               Show this help message\n");
     printf("Runtime shortcuts:\n");
+    printf("  F1: Quick keyboard shortcuts help\n");
     printf("  F4: Toggle Hacker Typer | Shift+F4: Enter Hacker Typer path (file or dir)\n");
     printf("  F3: File browser (F4: Hacker Typer on item, Shift+F4: on current dir, Ctrl+H/.: hidden)\n");
     printf("  F5: Reload shaders | F6: Cycle language\n");
@@ -360,6 +362,124 @@ static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_A
         simple_renderer_solid_rect(sr_ptr, vec2f(text_pos.x + 2.0f, bar_y + 20.0f), vec2f(6.0f, 62.0f), hex_to_vec4f(0xFFDD33FF));
         simple_renderer_flush(sr_ptr);
     }
+
+    sr_ptr->camera_pos = saved_pos;
+    sr_ptr->camera_shake = saved_shake;
+    sr_ptr->camera_scale = saved_scale;
+}
+
+typedef struct {
+    const char *key;
+    const char *desc;
+} Help_Entry;
+
+static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
+{
+    if (!show_help_overlay || w <= 0 || h <= 0) return;
+
+    static const Help_Entry left_col[] = {
+        { NULL, "EDICAO & ARQUIVO" },
+        { "Ctrl+S / F2",     "Salvar arquivo" },
+        { "Ctrl+Z / Ctrl+Y", "Desfazer / Refazer" },
+        { "Ctrl+X / C / V",  "Recortar / Copiar / Colar" },
+        { "Ctrl+A / Ctrl+F", "Selecionar tudo / Buscar" },
+        { "Ctrl+Bksp / Del", "Apagar palavra esq. / dir." },
+        { "Tab / Shift+Tab", "Indentar / Desindentar" },
+        { "Home / PgUp/Dn",  "Home inteligente / Paginar" },
+        { "Mouse",           "Clique, 2x palavra, 3x linha, scroll" },
+        { "F3",              "Explorador (Ctrl+H ou . ocultos)" },
+        { "Ctrl+Q",          "Sair do editor" },
+    };
+
+    static const Help_Entry right_col[] = {
+        { NULL, "EFEITOS & LINGUAGEM" },
+        { "F5",              "Recarregar shaders ao vivo" },
+        { "F6",              "Alternar linguagem de sintaxe" },
+        { "F7",              "Glitch (aberracao + tremor)" },
+        { "F8",              "CRT / Phosphor Glow / Scanlines" },
+        { "F9",              "Pulso do cursor & particulas" },
+        { "F10",             "Transicao Decrypt / Scramble" },
+        { "F11 / F12",       "Intensidade dos efeitos (- / +)" },
+        { NULL, "HACKER TYPER" },
+        { "F4",              "Alternar (no F3: item selecionado)" },
+        { "Shift+F4",        "Digitar caminho (no F3: pasta atual)" },
+        { "Tab / Ctrl+N/P",  "Proximo / anterior arquivo" },
+        { "Ctrl+[ / Ctrl+]", "Tamanho do chunk (- / +)" },
+    };
+
+    Vec2f saved_pos = sr_ptr->camera_pos;
+    Vec2f saved_shake = sr_ptr->camera_shake;
+    float saved_scale = sr_ptr->camera_scale;
+
+    const float card_w = 2280.0f;
+    const float card_h = 1220.0f;
+    float scale_x = (float)w / (card_w + 120.0f);
+    float scale_y = (float)h / (card_h + 120.0f);
+    float scale = scale_x < scale_y ? scale_x : scale_y;
+    if (scale < 0.2f) scale = 0.2f;
+    if (scale > 0.65f) scale = 0.65f;
+
+    sr_ptr->resolution = vec2f((float)w, (float)h);
+    sr_ptr->camera_pos = vec2f(0.0f, 0.0f);
+    sr_ptr->camera_shake = vec2fs(0.0f);
+    sr_ptr->camera_scale = scale;
+
+    float left = -card_w * 0.5f;
+    float bottom = -card_h * 0.5f;
+    float top = card_h * 0.5f;
+
+    // Dim full screen backdrop + centered card + gold header accent
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+    simple_renderer_solid_rect(sr_ptr, vec2f(-w / scale, -h / scale), vec2f(2.0f * w / scale, 2.0f * h / scale), hex_to_vec4f(0x08090DCC));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left, bottom), vec2f(card_w, card_h), hex_to_vec4f(0x13151CF5));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left, top - 6.0f), vec2f(card_w, 6.0f), hex_to_vec4f(0xFFDD33FF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left + 48.0f, top - 116.0f), vec2f(card_w - 96.0f, 2.0f), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bottom + 90.0f), vec2f(2.0f, card_h - 230.0f), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_flush(sr_ptr);
+
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
+    const char *title = "DED - ATALHOS RAPIDOS";
+    Vec2f tpos = vec2f(left + 56.0f, top - 92.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, title, strlen(title), &tpos, hex_to_vec4f(0xFFDD33FF));
+
+    const char *close_hint = "[F1 ou Esc para fechar]";
+    Vec2f hpos = vec2f(left + card_w - 760.0f, top - 92.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, close_hint, strlen(close_hint), &hpos, hex_to_vec4f(0x8892A8FF));
+
+    const float row_step = 74.0f;
+    const float start_y = top - 196.0f;
+    const float key_col_w = 480.0f;
+
+    // Render left column
+    for (size_t i = 0; i < sizeof(left_col) / sizeof(left_col[0]); ++i) {
+        float y = start_y - (float)i * row_step;
+        if (left_col[i].key == NULL) {
+            Vec2f p = vec2f(left + 56.0f, y);
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].desc, strlen(left_col[i].desc), &p, hex_to_vec4f(0x73C936FF));
+        } else {
+            Vec2f pk = vec2f(left + 56.0f, y);
+            Vec2f pd = vec2f(left + 56.0f + key_col_w, y);
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].key, strlen(left_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].desc, strlen(left_col[i].desc), &pd, hex_to_vec4f(0xE4E4EFFF));
+        }
+    }
+
+    // Render right column
+    const float right_x = 48.0f;
+    for (size_t i = 0; i < sizeof(right_col) / sizeof(right_col[0]); ++i) {
+        float y = start_y - (float)i * row_step;
+        if (right_col[i].key == NULL) {
+            Vec2f p = vec2f(right_x, y);
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].desc, strlen(right_col[i].desc), &p, hex_to_vec4f(0x96A6C8FF));
+        } else {
+            Vec2f pk = vec2f(right_x, y);
+            Vec2f pd = vec2f(right_x + key_col_w, y);
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].key, strlen(right_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].desc, strlen(right_col[i].desc), &pd, hex_to_vec4f(0xE4E4EFFF));
+        }
+    }
+
+    simple_renderer_flush(sr_ptr);
 
     sr_ptr->camera_pos = saved_pos;
     sr_ptr->camera_shake = saved_shake;
@@ -654,6 +774,16 @@ int main(int argc, char **argv)
             break;
 
             case SDL_KEYDOWN: {
+                if (event.key.keysym.sym == SDLK_F1) {
+                    show_help_overlay = !show_help_overlay;
+                    break;
+                }
+                if (show_help_overlay) {
+                    if (event.key.keysym.sym == SDLK_ESCAPE) {
+                        show_help_overlay = false;
+                    }
+                    break;
+                }
                 if (path_prompt.active) {
                     const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
                     const bool ctrl = (mod & KMOD_CTRL) != 0;
@@ -1297,7 +1427,9 @@ int main(int argc, char **argv)
             break;
 
             case SDL_TEXTINPUT: {
-                if (path_prompt.active) {
+                if (show_help_overlay) {
+                    // Ignore text input while help overlay is visible
+                } else if (path_prompt.active) {
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
                     if (text_len > 0) {
@@ -1358,6 +1490,9 @@ int main(int argc, char **argv)
 
         if (path_prompt.active) {
             path_prompt_render(&path_prompt, w, h, &atlas, &sr);
+        }
+        if (show_help_overlay) {
+            help_overlay_render(w, h, &atlas, &sr);
         }
 
         simple_renderer_end_post(&sr, crt_amount, glitch_amount, pulse_amount);
