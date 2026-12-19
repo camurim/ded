@@ -58,6 +58,14 @@ static File_Browser fb = {0};
 static Effects_System fx = {0};
 static Hacker_Typer ht = {0};
 
+typedef struct {
+    bool active;
+    String_Builder input;
+    String_Builder error;
+} Path_Prompt;
+
+static Path_Prompt path_prompt = {0};
+
 // TODO: display errors reported via flash_error right in the text editor window somehow
 #define flash_error(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while(0)
 
@@ -75,7 +83,9 @@ static void print_usage(const char *program)
     printf("      --hacker-chunk <n>   Characters revealed per keystroke (1..16, default 3)\n");
     printf("  -h, --help               Show this help message\n");
     printf("Runtime shortcuts:\n");
-    printf("  F4: Toggle Hacker Typer | F5: Reload shaders | F6: Cycle language\n");
+    printf("  F4: Toggle Hacker Typer | Shift+F4: Enter Hacker Typer path (file or dir)\n");
+    printf("  F3: File browser (F4: Hacker Typer on item, Shift+F4: on current dir, Ctrl+H/.: hidden)\n");
+    printf("  F5: Reload shaders | F6: Cycle language\n");
     printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | F10: Decrypt\n");
     printf("  F11/F12: Decrease/Increase effect intensity\n");
     printf("Hacker Typer shortcuts:\n");
@@ -213,6 +223,147 @@ static void ht_toggle_mode(SDL_Window *window, Uint32 now)
     ht.active = true;
     ht_begin_current_file_in_editor(window, now);
     printf("Hacker Typer mode: ON (%zu file(s) queued, chunk=%zu)\n", ht.queue.count, ht.chunk_size);
+}
+
+static bool ht_start_from_path(SDL_Window *window, const char *raw_path, Uint32 now, String_Builder *err_out)
+{
+    if (err_out) err_out->count = 0;
+    if (!raw_path || raw_path[0] == '\0') {
+        if (err_out) {
+            sb_append_cstr(err_out, "Path cannot be empty");
+            sb_append_null(err_out);
+        }
+        return false;
+    }
+
+    // Expand leading "~" or "~/..." to $HOME
+    String_Builder expanded = {0};
+    const char *path = raw_path;
+    if (raw_path[0] == '~' && (raw_path[1] == '\0' || raw_path[1] == '/')) {
+        const char *home = getenv("HOME");
+        if (home && home[0] != '\0') {
+            sb_append_cstr(&expanded, home);
+            sb_append_cstr(&expanded, raw_path + 1);
+            sb_append_null(&expanded);
+            path = expanded.items;
+        }
+    }
+
+    File_Type ft = FT_OTHER;
+    Errno err = type_of_file(path, &ft);
+    if (err != 0) {
+        if (err_out) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Cannot access path: %s", strerror(err));
+            sb_append_cstr(err_out, msg);
+            sb_append_null(err_out);
+        } else {
+            flash_error("Hacker Typer: cannot access `%s`: %s", path, strerror(err));
+        }
+        free(expanded.items);
+        return false;
+    }
+
+    if (ft == FT_DIRECTORY) {
+        err = ht_load_dir(&ht, path);
+    } else if (ft == FT_REGULAR) {
+        err = ht_load_file(&ht, path);
+    } else {
+        err = EINVAL;
+    }
+
+    if (err != 0) {
+        if (err_out) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "Could not load source: %s", strerror(err));
+            sb_append_cstr(err_out, msg);
+            sb_append_null(err_out);
+        } else {
+            flash_error("Hacker Typer: could not load `%s`: %s", path, strerror(err));
+        }
+        free(expanded.items);
+        return false;
+    }
+
+    ht.active = true;
+    ht_begin_current_file_in_editor(window, now);
+    printf("Hacker Typer mode: ON (%zu file(s) from `%s`, chunk=%zu)\n",
+           ht.queue.count, path, ht.chunk_size);
+    free(expanded.items);
+    return true;
+}
+
+static void path_prompt_open(void)
+{
+    path_prompt.active = true;
+    path_prompt.error.count = 0;
+}
+
+static void path_prompt_close(void)
+{
+    path_prompt.active = false;
+    path_prompt.error.count = 0;
+}
+
+static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
+{
+    if (!pp->active || w <= 0 || h <= 0) return;
+
+    Vec2f saved_pos = sr_ptr->camera_pos;
+    Vec2f saved_shake = sr_ptr->camera_shake;
+    float saved_scale = sr_ptr->camera_scale;
+
+    // Screen-space HUD projection: x in [0..2w], y in [-2h..0], scale=0.5 (64px font -> 32px HUD)
+    sr_ptr->resolution = vec2f((float)w, (float)h);
+    sr_ptr->camera_pos = vec2f((float)w, -(float)h);
+    sr_ptr->camera_shake = vec2fs(0.0f);
+    sr_ptr->camera_scale = 0.5f;
+
+    float bar_h = 104.0f;
+    float bar_y = -2.0f * (float)h;
+    float full_w = 2.0f * (float)w;
+
+    // Panel background & accent top border
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y), vec2f(full_w, bar_h), hex_to_vec4f(0x101218EE));
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h - 4.0f), vec2f(full_w, 4.0f), hex_to_vec4f(0x73C936FF));
+    if (pp->error.count > 0) {
+        simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h), vec2f(full_w, 72.0f), hex_to_vec4f(0x3A1214EE));
+    }
+    simple_renderer_flush(sr_ptr);
+
+    // Label, input text, and optional error message
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
+    const char *label = "HACKER PATH > ";
+    Vec2f text_pos = vec2f(28.0f, bar_y + 30.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, label, strlen(label), &text_pos, hex_to_vec4f(0x73C936FF));
+
+    if (pp->input.count > 0) {
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, pp->input.items, pp->input.count, &text_pos, hex_to_vec4f(0xE4E4EFFF));
+    } else {
+        const char *hint = "type file or directory path (Enter to start, Esc to cancel)";
+        Vec2f hint_pos = text_pos;
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, hint, strlen(hint), &hint_pos, hex_to_vec4f(0x707585FF));
+    }
+
+    if (pp->error.count > 0) {
+        size_t err_len = pp->error.count;
+        if (err_len > 0 && pp->error.items[err_len - 1] == '\0') err_len -= 1;
+        Vec2f err_pos = vec2f(28.0f, bar_y + bar_h + 16.0f);
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, pp->error.items, err_len, &err_pos, hex_to_vec4f(0xFF6B6BFF));
+    }
+    simple_renderer_flush(sr_ptr);
+
+    // Blinking caret
+    if ((SDL_GetTicks() / 500) % 2 == 0) {
+        simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+        simple_renderer_solid_rect(sr_ptr, vec2f(text_pos.x + 2.0f, bar_y + 20.0f), vec2f(6.0f, 62.0f), hex_to_vec4f(0xFFDD33FF));
+        simple_renderer_flush(sr_ptr);
+    }
+
+    sr_ptr->camera_pos = saved_pos;
+    sr_ptr->camera_shake = saved_shake;
+    sr_ptr->camera_scale = saved_scale;
 }
 
 int main(int argc, char **argv)
@@ -503,11 +654,93 @@ int main(int argc, char **argv)
             break;
 
             case SDL_KEYDOWN: {
-                if (file_browser) {
+                if (path_prompt.active) {
+                    const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
+                    const bool ctrl = (mod & KMOD_CTRL) != 0;
+                    switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: {
+                        path_prompt_close();
+                    } break;
+
+                    case SDLK_RETURN: {
+                        // Null-terminate a temporary copy and launch Hacker Typer
+                        String_Builder submitted = {0};
+                        sb_append_buf(&submitted, path_prompt.input.items, path_prompt.input.count);
+                        sb_append_null(&submitted);
+                        if (ht_start_from_path(window, submitted.items, SDL_GetTicks(), &path_prompt.error)) {
+                            file_browser = false;
+                            path_prompt_close();
+                        }
+                        free(submitted.items);
+                    } break;
+
+                    case SDLK_BACKSPACE: {
+                        path_prompt.error.count = 0;
+                        if (ctrl) {
+                            while (path_prompt.input.count > 0 &&
+                                   path_prompt.input.items[path_prompt.input.count - 1] == '/') {
+                                path_prompt.input.count -= 1;
+                            }
+                            while (path_prompt.input.count > 0 &&
+                                   path_prompt.input.items[path_prompt.input.count - 1] != '/') {
+                                path_prompt.input.count = utf8_prev_offset(path_prompt.input.items, path_prompt.input.count);
+                            }
+                        } else if (path_prompt.input.count > 0) {
+                            path_prompt.input.count = utf8_prev_offset(path_prompt.input.items, path_prompt.input.count);
+                        }
+                    } break;
+
+                    case SDLK_u: {
+                        if (ctrl) {
+                            path_prompt.input.count = 0;
+                            path_prompt.error.count = 0;
+                        }
+                    } break;
+
+                    case SDLK_v: {
+                        if (ctrl) {
+                            char *clip = SDL_GetClipboardText();
+                            if (clip) {
+                                for (size_t i = 0; clip[i] != '\0'; ++i) {
+                                    if (clip[i] == '\n' || clip[i] == '\r') break;
+                                    da_append(&path_prompt.input, clip[i]);
+                                }
+                                path_prompt.error.count = 0;
+                                SDL_free(clip);
+                            }
+                        }
+                    } break;
+
+                    default:
+                        break;
+                    }
+                } else if (file_browser) {
+                    const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
+                    const bool shift = (mod & KMOD_SHIFT) != 0;
                     switch (event.key.keysym.sym) {
                     case SDLK_F3:
                     case SDLK_ESCAPE: {
                         file_browser = false;
+                    }
+                    break;
+
+                    case SDLK_F4: {
+                        Uint32 now = SDL_GetTicks();
+                        const char *target_path = NULL;
+                        if (shift) {
+                            // Shift+F4: run Hacker Typer on the entire current directory
+                            target_path = fb.dir_path.items;
+                        } else if (fb.cursor < fb.files.count) {
+                            const char *entry = fb.files.items[fb.cursor];
+                            if (strcmp(entry, "..") == 0 || strcmp(entry, ".") == 0) {
+                                target_path = fb.dir_path.items;
+                            } else {
+                                target_path = fb_file_path(&fb);
+                            }
+                        }
+                        if (target_path && ht_start_from_path(window, target_path, now, NULL)) {
+                            file_browser = false;
+                        }
                     }
                     break;
 
@@ -564,6 +797,7 @@ int main(int argc, char **argv)
                                         flash_error("Could not open file %s: %s", file_path, strerror(err));
                                     } else {
                                         ht.active = false;
+                                        ht.initialized = false;
                                         editor.undo_disabled = false;
                                         fx_on_file_open(&fx, SDL_GetTicks());
                                         update_window_title(window, &editor, &fx, &ht);
@@ -603,7 +837,11 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_F4: {
-                        ht_toggle_mode(window, now);
+                        if (event.key.keysym.mod & KMOD_SHIFT) {
+                            path_prompt_open();
+                        } else {
+                            ht_toggle_mode(window, now);
+                        }
                     } break;
 
                     case SDLK_F5: {
@@ -743,7 +981,11 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_F4: {
-                        ht_toggle_mode(window, SDL_GetTicks());
+                        if (shift) {
+                            path_prompt_open();
+                        } else {
+                            ht_toggle_mode(window, SDL_GetTicks());
+                        }
                     } break;
 
                     case SDLK_HOME: {
@@ -1055,7 +1297,14 @@ int main(int argc, char **argv)
             break;
 
             case SDL_TEXTINPUT: {
-                if (file_browser) {
+                if (path_prompt.active) {
+                    const char *text = event.text.text;
+                    size_t text_len = strlen(text);
+                    if (text_len > 0) {
+                        sb_append_buf(&path_prompt.input, text, text_len);
+                        path_prompt.error.count = 0;
+                    }
+                } else if (file_browser) {
                     // Nothing for now
                 } else if (ht.active) {
                     // Any printable key reveals the next chunk of real source code
@@ -1107,6 +1356,10 @@ int main(int argc, char **argv)
             editor_render(window, &atlas, &sr, &editor, &fx);
         }
 
+        if (path_prompt.active) {
+            path_prompt_render(&path_prompt, w, h, &atlas, &sr);
+        }
+
         simple_renderer_end_post(&sr, crt_amount, glitch_amount, pulse_amount);
 
         SDL_GL_SwapWindow(window);
@@ -1118,6 +1371,8 @@ int main(int argc, char **argv)
         }
     }
 
+    free(path_prompt.input.items);
+    free(path_prompt.error.items);
     ht_free(&ht);
     return 0;
 }
