@@ -742,6 +742,35 @@ void editor_set_language(Editor *e, const Language_Spec *lang, bool is_override)
     editor_retokenize(e);
 }
 
+void editor_set_word_wrap(Editor *e, bool enabled, size_t cols)
+{
+    if (cols == 0) cols = e->wrap_cols > 0 ? e->wrap_cols : 80;
+    if (cols < 20) cols = 20;
+    if (cols > 240) cols = 240;
+    e->word_wrap = enabled;
+    e->wrap_cols = cols;
+    editor_retokenize(e);
+}
+
+void editor_toggle_word_wrap(Editor *e)
+{
+    editor_set_word_wrap(e, !e->word_wrap, e->wrap_cols > 0 ? e->wrap_cols : 80);
+}
+
+static size_t editor_visual_row_of(const Editor *e, size_t pos)
+{
+    if (e->visual_lines.count == 0) return 0;
+    for (size_t row = 0; row < e->visual_lines.count; ++row) {
+        Line vl = e->visual_lines.items[row];
+        bool is_hard_end = (row + 1 == e->visual_lines.count) ||
+                           (vl.end < e->visual_lines.items[row + 1].begin);
+        if (pos >= vl.begin && (pos < vl.end || (is_hard_end && pos == vl.end))) {
+            return row;
+        }
+    }
+    return e->visual_lines.count - 1;
+}
+
 size_t editor_cursor_row(const Editor *e)
 {
     assert(e->lines.count > 0);
@@ -751,7 +780,7 @@ size_t editor_cursor_row(const Editor *e)
 size_t editor_position_from_screen(const Editor *e, const Free_Glyph_Atlas *atlas,
                                    const Simple_Renderer *sr, float mouse_x, float mouse_y)
 {
-    if (e->lines.count == 0) return 0;
+    if (e->visual_lines.count == 0) return 0;
 
     float scale = sr->camera_scale > 0.05f ? sr->camera_scale : 0.05f;
     // Inverse of camera_project() in shaders/simple.vert (window y grows downwards)
@@ -760,9 +789,11 @@ size_t editor_position_from_screen(const Editor *e, const Free_Glyph_Atlas *atla
 
     float row_f = (1.0f - CURSOR_OFFSET) - world_y / (float)FREE_GLYPH_FONT_SIZE;
     long row = row_f < 0.0f ? 0 : (long)row_f;
-    if (row >= (long)e->lines.count) row = (long)e->lines.count - 1;
+    if (row >= (long)e->visual_lines.count) row = (long)e->visual_lines.count - 1;
 
-    Line line = e->lines.items[row];
+    Line line = e->visual_lines.items[row];
+    bool is_hard_end = ((size_t)row + 1 == e->visual_lines.count) ||
+                       (line.end < e->visual_lines.items[row + 1].begin);
     size_t pos = line.begin;
     float x = 0.0f;
     while (pos < line.end) {
@@ -770,6 +801,7 @@ size_t editor_position_from_screen(const Editor *e, const Free_Glyph_Atlas *atla
         Vec2f adv = vec2fs(0.0f);
         free_glyph_atlas_measure_line_sized((Free_Glyph_Atlas *)atlas, &e->data.items[pos], next - pos, &adv);
         if (world_x < x + adv.x * 0.5f) break;
+        if (!is_hard_end && next >= line.end) break;
         x += adv.x;
         pos = next;
     }
@@ -779,38 +811,51 @@ size_t editor_position_from_screen(const Editor *e, const Free_Glyph_Atlas *atla
 void editor_move_line_up(Editor *e)
 {
     editor_stop_search(e);
+    if (e->visual_lines.count == 0) return;
 
-    size_t cursor_row = editor_cursor_row(e);
-    size_t cursor_col = e->cursor - e->lines.items[cursor_row].begin;
+    size_t cursor_row = editor_visual_row_of(e, e->cursor);
+    size_t cursor_col = e->cursor - e->visual_lines.items[cursor_row].begin;
     if (cursor_row > 0) {
-        Line next_line = e->lines.items[cursor_row - 1];
+        Line next_line = e->visual_lines.items[cursor_row - 1];
+        bool is_hard_end = (next_line.end < e->visual_lines.items[cursor_row].begin);
         size_t next_line_size = next_line.end - next_line.begin;
         if (cursor_col > next_line_size) cursor_col = next_line_size;
-        e->cursor = next_line.begin + cursor_col;
+        if (!is_hard_end && cursor_col == next_line_size && next_line_size > 0) {
+            e->cursor = utf8_prev_offset(e->data.items, next_line.end);
+        } else {
+            e->cursor = next_line.begin + cursor_col;
+        }
         while (e->cursor > next_line.begin && (((unsigned char)e->data.items[e->cursor]) & 0xC0) == 0x80) {
             e->cursor -= 1;
         }
     } else {
-        e->cursor = e->lines.items[0].begin;
+        e->cursor = e->visual_lines.items[0].begin;
     }
 }
 
 void editor_move_line_down(Editor *e)
 {
     editor_stop_search(e);
+    if (e->visual_lines.count == 0) return;
 
-    size_t cursor_row = editor_cursor_row(e);
-    size_t cursor_col = e->cursor - e->lines.items[cursor_row].begin;
-    if (cursor_row < e->lines.count - 1) {
-        Line next_line = e->lines.items[cursor_row + 1];
+    size_t cursor_row = editor_visual_row_of(e, e->cursor);
+    size_t cursor_col = e->cursor - e->visual_lines.items[cursor_row].begin;
+    if (cursor_row + 1 < e->visual_lines.count) {
+        Line next_line = e->visual_lines.items[cursor_row + 1];
+        bool is_hard_end = (cursor_row + 2 == e->visual_lines.count) ||
+                           (next_line.end < e->visual_lines.items[cursor_row + 2].begin);
         size_t next_line_size = next_line.end - next_line.begin;
         if (cursor_col > next_line_size) cursor_col = next_line_size;
-        e->cursor = next_line.begin + cursor_col;
+        if (!is_hard_end && cursor_col == next_line_size && next_line_size > 0) {
+            e->cursor = utf8_prev_offset(e->data.items, next_line.end);
+        } else {
+            e->cursor = next_line.begin + cursor_col;
+        }
         while (e->cursor > next_line.begin && (((unsigned char)e->data.items[e->cursor]) & 0xC0) == 0x80) {
             e->cursor -= 1;
         }
     } else {
-        e->cursor = e->lines.items[cursor_row].end;
+        e->cursor = e->visual_lines.items[cursor_row].end;
     }
 }
 
@@ -844,7 +889,8 @@ void editor_move_word_right(Editor *e)
 
 void editor_retokenize(Editor *e)
 {
-    // Lines
+    e->edit_version += 1;
+    // 1. Logical lines
     {
         e->lines.count = 0;
 
@@ -863,17 +909,129 @@ void editor_retokenize(Editor *e)
         da_append(&e->lines, line);
     }
 
-    // Syntax Highlighting
+    // 2. Visual lines (soft word wrap)
+    {
+        e->visual_lines.count = 0;
+        size_t wrap_cols = e->wrap_cols > 0 ? e->wrap_cols : 80;
+
+        if (!e->word_wrap) {
+            for (size_t r = 0; r < e->lines.count; ++r) {
+                da_append(&e->visual_lines, e->lines.items[r]);
+            }
+        } else {
+            for (size_t r = 0; r < e->lines.count; ++r) {
+                Line line = e->lines.items[r];
+                if (line.begin == line.end) {
+                    da_append(&e->visual_lines, line);
+                    continue;
+                }
+
+                size_t seg_begin = line.begin;
+                while (seg_begin < line.end) {
+                    size_t pos = seg_begin;
+                    size_t col = 0;
+                    size_t last_break = 0;
+
+                    while (pos < line.end && col < wrap_cols) {
+                        char c = e->data.items[pos];
+                        size_t next = utf8_next_offset(e->data.items, line.end, pos);
+                        pos = next;
+                        col += 1;
+                        if (c == ' ' || c == '\t') {
+                            last_break = pos;
+                        }
+                    }
+
+                    if (pos >= line.end) {
+                        Line vl = { .begin = seg_begin, .end = line.end };
+                        da_append(&e->visual_lines, vl);
+                        break;
+                    }
+
+                    size_t seg_end = (last_break > seg_begin) ? last_break : pos;
+                    Line vl = { .begin = seg_begin, .end = seg_end };
+                    da_append(&e->visual_lines, vl);
+                    seg_begin = seg_end;
+                }
+            }
+        }
+    }
+
+    // 3. Syntax Highlighting (projected onto visual_lines when word_wrap is active)
     {
         if (e->lang == NULL) {
             e->lang = language_plain();
         }
         e->tokens.count = 0;
         Lexer l = lexer_new(e->atlas, e->data.items, e->data.count, e->lang);
-        Token t = lexer_next(&l);
-        while (t.kind != TOKEN_END) {
-            da_append(&e->tokens, t);
-            t = lexer_next(&l);
+
+        if (!e->word_wrap) {
+            Token t = lexer_next(&l);
+            while (t.kind != TOKEN_END) {
+                da_append(&e->tokens, t);
+                t = lexer_next(&l);
+            }
+        } else {
+            size_t vrow = 0;
+            size_t vrow_measured_pos = 0;
+            float  vrow_measured_x   = 0.0f;
+            if (e->visual_lines.count > 0) {
+                vrow_measured_pos = e->visual_lines.items[0].begin;
+            }
+
+            Token t = lexer_next(&l);
+            while (t.kind != TOKEN_END) {
+                size_t tok_begin = (size_t)(t.text - e->data.items);
+                size_t tok_end   = tok_begin + t.text_len;
+                size_t cur       = tok_begin;
+
+                while (cur < tok_end && vrow < e->visual_lines.count) {
+                    while (vrow + 1 < e->visual_lines.count && e->visual_lines.items[vrow].end <= cur) {
+                        vrow += 1;
+                        vrow_measured_pos = e->visual_lines.items[vrow].begin;
+                        vrow_measured_x   = 0.0f;
+                    }
+
+                    Line vl = e->visual_lines.items[vrow];
+                    if (cur < vl.begin) cur = vl.begin;
+                    if (cur >= tok_end) break;
+
+                    size_t piece_end = tok_end <= vl.end ? tok_end : vl.end;
+                    if (piece_end <= cur) {
+                        if (vrow + 1 < e->visual_lines.count) {
+                            vrow += 1;
+                            vrow_measured_pos = e->visual_lines.items[vrow].begin;
+                            vrow_measured_x   = 0.0f;
+                            continue;
+                        }
+                        break;
+                    }
+
+                    // Incrementally measure x from vl.begin to cur (O(N) across entire file)
+                    if (e->atlas && cur > vrow_measured_pos) {
+                        Vec2f adv = vec2f(vrow_measured_x, 0.0f);
+                        free_glyph_atlas_measure_line_sized(
+                            e->atlas,
+                            e->data.items + vrow_measured_pos,
+                            cur - vrow_measured_pos,
+                            &adv);
+                        vrow_measured_pos = cur;
+                        vrow_measured_x   = adv.x;
+                    }
+
+                    Token piece = {
+                        .kind     = t.kind,
+                        .text     = e->data.items + cur,
+                        .text_len = piece_end - cur,
+                        .position = vec2f(vrow_measured_x, -(float)vrow * FREE_GLYPH_FONT_SIZE),
+                    };
+                    da_append(&e->tokens, piece);
+
+                    cur = piece_end;
+                }
+
+                t = lexer_next(&l);
+            }
         }
     }
 }
@@ -909,10 +1067,10 @@ const char *editor_line_starts_with_one_of(Editor *e, size_t row, size_t col, co
 Vec2f editor_cursor_world_pos(const Editor *editor, const Free_Glyph_Atlas *atlas)
 {
     Vec2f cursor_pos = vec2fs(0.0f);
-    if (editor->lines.count == 0) return cursor_pos;
+    if (editor->visual_lines.count == 0) return cursor_pos;
 
-    size_t cursor_row = editor_cursor_row(editor);
-    Line line = editor->lines.items[cursor_row];
+    size_t cursor_row = editor_visual_row_of(editor, editor->cursor);
+    Line line = editor->visual_lines.items[cursor_row];
     size_t cursor_col = editor->cursor - line.begin;
     cursor_pos.y = -((float)cursor_row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
     cursor_pos.x = free_glyph_atlas_cursor_pos(
@@ -924,7 +1082,7 @@ Vec2f editor_cursor_world_pos(const Editor *editor, const Free_Glyph_Atlas *atla
     return cursor_pos;
 }
 
-void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx)
+void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx, const Spell_Checker *spell)
 {
     int w, h;
     SDL_GetWindowSize(window, &w, &h);
@@ -952,7 +1110,7 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
     {
         simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
         if (editor->selection) {
-            for (size_t row = 0; row < editor->lines.count; ++row) {
+            for (size_t row = 0; row < editor->visual_lines.count; ++row) {
                 float row_y = -((float)row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
                 if (row_y > view_max_y) continue;
                 if (row_y < view_min_y) break;
@@ -963,7 +1121,7 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
                     SWAP(size_t, select_begin_chr, select_end_chr);
                 }
 
-                Line line_chr = editor->lines.items[row];
+                Line line_chr = editor->visual_lines.items[row];
 
                 if (select_begin_chr < line_chr.begin) {
                     select_begin_chr = line_chr.begin;
@@ -973,7 +1131,7 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
                     select_end_chr = line_chr.end;
                 }
 
-                if (select_begin_chr <= select_end_chr) {
+                if (select_begin_chr < select_end_chr) {
                     Vec2f select_begin_scr = vec2f(0, row_y);
                     free_glyph_atlas_measure_line_sized(
                         atlas, editor->data.items + line_chr.begin, select_begin_chr - line_chr.begin,
@@ -1047,6 +1205,11 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
             if (max_line_len < pos.x) max_line_len = pos.x;
         }
         simple_renderer_flush(sr);
+    }
+
+    // Render red wavy underlines for misspelled words
+    if (spell) {
+        spell_render_underlines(spell, sr, view_min_y, view_max_y);
     }
 
     // Render cursor

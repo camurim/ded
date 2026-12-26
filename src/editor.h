@@ -8,6 +8,7 @@
 #include "lexer.h"
 #include "language.h"
 #include "effects.h"
+#include "spell.h"
 
 #include <SDL2/SDL.h>
 
@@ -58,8 +59,12 @@ typedef struct {
 
     String_Builder data;
     Lines lines;
+    Lines visual_lines;
     Tokens tokens;
     String_Builder file_path;
+
+    bool word_wrap;
+    size_t wrap_cols;
 
     const Language_Spec *lang;
     bool lang_override;
@@ -82,6 +87,7 @@ typedef struct {
     bool undo_disabled; // e.g. while streaming code in Hacker Typer mode
 
     bool dirty;      // unsaved changes
+    uint64_t edit_version; // incremented on every retokenize
     float scroll_y;  // manual vertical camera offset (mouse wheel), in world units
 } Editor;
 
@@ -132,9 +138,11 @@ void editor_move_paragraph_down(Editor *e);
 void editor_insert_char(Editor *e, char x);
 void editor_insert_buf(Editor *e, char *buf, size_t buf_len);
 void editor_set_language(Editor *e, const Language_Spec *lang, bool is_override);
+void editor_set_word_wrap(Editor *e, bool enabled, size_t cols);
+void editor_toggle_word_wrap(Editor *e);
 void editor_retokenize(Editor *e);
 Vec2f editor_cursor_world_pos(const Editor *editor, const Free_Glyph_Atlas *atlas);
-void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx);
+void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer *sr, Editor *editor, const Effects_System *fx, const Spell_Checker *spell);
 void editor_update_selection(Editor *e, bool shift);
 void editor_clipboard_copy(Editor *e);
 void editor_clipboard_paste(Editor *e);

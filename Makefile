@@ -26,7 +26,8 @@ SRC := src/main.c \
        src/language.c \
        src/effects.c \
        src/hacker_typer.c \
-       src/audio.c
+       src/audio.c \
+       src/spell.c
 
 TARGET := ded
 
@@ -43,10 +44,11 @@ run: $(TARGET)
 	./$(TARGET) $(ARGS)
 
 install: $(TARGET)
-	install -d "$(BINDIR)" "$(DATADIR)/fonts" "$(DATADIR)/shaders" "$(APPDIR)"
+	install -d "$(BINDIR)" "$(DATADIR)/fonts" "$(DATADIR)/shaders" "$(DATADIR)/dicts" "$(APPDIR)"
 	install -m 755 "$(TARGET)" "$(BINDIR)/$(TARGET)"
 	install -m 644 fonts/*.ttf "$(DATADIR)/fonts/"
 	install -m 644 shaders/*.vert shaders/*.frag "$(DATADIR)/shaders/"
+	install -m 644 dicts/*.txt "$(DATADIR)/dicts/"
 	for size in $(ICON_SIZES); do \
 		install -d "$(ICONDIR)/$${size}x$${size}/apps"; \
 		install -m 644 "assets/icons/ded-$${size}.png" "$(ICONDIR)/$${size}x$${size}/apps/ded.png"; \

@@ -38,7 +38,7 @@ jobs:
           STAGE="ded-${VER}-linux-x86_64"
           mkdir -p "${STAGE}"
           cp ded LICENSE README.md "${STAGE}/"
-          cp -r fonts shaders "${STAGE}/"
+          cp -r fonts shaders dicts "${STAGE}/"
           tar -czf "dist/ded_${VER}_linux_x86_64.tar.gz" "${STAGE}"
           rm -rf "${STAGE}"
 

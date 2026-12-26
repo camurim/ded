@@ -89,6 +89,9 @@ Section "ded (Core Application)" SecCore
   SetOutPath "$INSTDIR\shaders"
   File /r "${BUNDLE_DIR}\shaders\*.*"
 
+  SetOutPath "$INSTDIR\dicts"
+  File /r "${BUNDLE_DIR}\dicts\*.*"
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -140,6 +143,7 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\fonts"
   RMDir /r "$INSTDIR\shaders"
+  RMDir /r "$INSTDIR\dicts"
   RMDir "$INSTDIR"
 
   ; Remove registry keys

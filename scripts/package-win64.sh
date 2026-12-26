@@ -207,7 +207,7 @@ STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "${STAGE_DIR}"' EXIT
 
 BUNDLE_DIR="${STAGE_DIR}/ded-${VERSION}-win64"
-mkdir -p "${BUNDLE_DIR}/fonts" "${BUNDLE_DIR}/shaders"
+mkdir -p "${BUNDLE_DIR}/fonts" "${BUNDLE_DIR}/shaders" "${BUNDLE_DIR}/dicts"
 
 cd "${ROOT_DIR}"
 
@@ -227,6 +227,7 @@ SRC=(
     src/effects.c
     src/hacker_typer.c
     src/audio.c
+    src/spell.c
 )
 
 # shellcheck disable=SC2046
@@ -241,9 +242,10 @@ if command -v "${STRIP}" >/dev/null 2>&1; then
     "${STRIP}" --strip-unneeded "${BUNDLE_DIR}/ded.exe" || true
 fi
 
-# Copy fonts and shaders next to ded.exe
+# Copy fonts, shaders, and dictionaries next to ded.exe
 cp fonts/*.ttf "${BUNDLE_DIR}/fonts/"
 cp shaders/*.vert shaders/*.frag "${BUNDLE_DIR}/shaders/"
+cp dicts/*.txt "${BUNDLE_DIR}/dicts/"
 
 # Recursively collect required MinGW runtime DLLs next to ded.exe
 DLL_SEARCH_DIRS=()

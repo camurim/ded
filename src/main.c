@@ -26,6 +26,7 @@
 #include "./effects.h"
 #include "./hacker_typer.h"
 #include "./audio.h"
+#include "./spell.h"
 #include "./app_icon.h"
 #include "./sv.h"
 
@@ -61,6 +62,18 @@ static File_Browser fb = {0};
 static Effects_System fx = {0};
 static Hacker_Typer ht = {0};
 static Typewriter_Audio audio = {0};
+static Spell_Checker spell = {0};
+
+typedef struct {
+    bool active;
+    size_t span_begin;
+    size_t span_end;
+    char original[SPELL_MAX_WORD_BYTES];
+    char suggestions[SPELL_MAX_SUGGESTIONS][SPELL_MAX_WORD_BYTES];
+    size_t suggestions_count;
+} Spell_Popup;
+
+static Spell_Popup spell_popup = {0};
 
 typedef enum {
     PROMPT_HACKER_PATH = 0,
@@ -89,6 +102,8 @@ static void print_usage(const char *program)
     printf("      --fx <list>          Enable effects (all, none, glitch, crt, pulse, decrypt)\n");
     printf("      --fx-intensity <v>   Set effect intensity (0.25 to 2.0, default 1.0)\n");
     printf("      --sound / --no-sound Enable or disable typewriter sound (default: off)\n");
+    printf("      --spell <mode>       Spell check mode: off, pt_BR, en_US, both (default: off)\n");
+    printf("      --wrap [cols]        Enable soft word wrap (default: off; default width: 80 cols)\n");
     printf("      --hacker-file <path> Start in Hacker Typer mode using a single file\n");
     printf("      --hacker-dir <path>  Start in Hacker Typer mode scanning a project directory\n");
     printf("      --hacker <path>      Start in Hacker Typer mode (auto-detects file or dir)\n");
@@ -102,6 +117,8 @@ static void print_usage(const char *program)
     printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | F10: Decrypt\n");
     printf("  F11/F12: Decrease/Increase effect intensity\n");
     printf("  Ctrl+M: Toggle mechanical typewriter sound\n");
+    printf("  Alt+S: Cycle spell check (OFF/PT-BR/EN-US/PT+EN) | Ctrl+.: Fix word | Shift+F7: Next typo\n");
+    printf("  Alt+Z: Toggle soft word wrap (80 cols)\n");
     printf("Hacker Typer shortcuts:\n");
     printf("  Any printable key / Enter: Reveal next chunk | Backspace: Undo 1 char\n");
     printf("  Tab / Ctrl+N: Next file | Ctrl+P: Prev file | Ctrl+[/]: Chunk size -/+\n");
@@ -133,15 +150,20 @@ static void update_window_title(SDL_Window *window, const Editor *ed, const Effe
 
     const char *dirty_mark = ed->dirty ? "*" : "";
     const char *sfx_mark = audio_is_enabled(&audio) ? " | SFX" : "";
+    char spell_mark[32] = {0};
+    if (spell_is_active(&spell)) {
+        snprintf(spell_mark, sizeof(spell_mark), " | SPELL:%s", spell_mode_name(spell.mode));
+    }
+    const char *wrap_mark = ed->word_wrap ? " | WRAP" : "";
     if (hacker && hacker->active) {
         size_t idx = hacker->queue.count > 0 ? (hacker->current_file_index + 1) : 0;
-        snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s%s",
+        snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s%s%s%s",
                  idx, hacker->queue.count, hacker->chunk_size,
-                 path ? path : "(empty)", lang_name, fx_buf, sfx_mark);
+                 path ? path : "(empty)", lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
     } else if (path) {
-        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s%s", path, dirty_mark, lang_name, fx_buf, sfx_mark);
+        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s%s%s%s", path, dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
     } else {
-        snprintf(title, sizeof(title), "ded%s [%s] | %s%s", dirty_mark, lang_name, fx_buf, sfx_mark);
+        snprintf(title, sizeof(title), "ded%s [%s] | %s%s%s%s", dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
     }
     SDL_SetWindowTitle(window, title);
 }
@@ -528,6 +550,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "Ctrl+Bksp / Del", "Apagar palavra esq. / dir." },
         { "Tab / Shift+Tab", "Indentar / Desindentar" },
         { "Home / PgUp/Dn",  "Home inteligente / Paginar" },
+        { "Alt+Z",           "Quebra automática de linha (wrap)" },
         { "Mouse",           "Clique, 2x palavra, 3x linha, scroll" },
         { "F3",              "Explorador (Ctrl+H ou . ocultos)" },
         { "Ctrl+Q",          "Sair do editor" },
@@ -543,6 +566,8 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "F10",             "Transição Decrypt / Scramble" },
         { "F11 / F12",       "Intensidade dos efeitos (- / +)" },
         { "Ctrl+M",          "Som de máquina de escrever" },
+        { "Alt+S",           "Ortografia (OFF/PT-BR/EN/PT+EN)" },
+        { "Ctrl+. / Sh+F7",  "Corrigir palavra / Próximo erro" },
         { NULL, "HACKER TYPER" },
         { "F4",              "Alternar (no F3: item selecionado)" },
         { "Shift+F4",        "Digitar caminho (no F3: pasta atual)" },
@@ -667,6 +692,148 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     sr_ptr->camera_scale = saved_scale;
 }
 
+static void spell_recheck_now(void)
+{
+    bool is_plain = (editor.lang == NULL) || ((editor.lang->flags & LANG_FLAG_PLAIN_TEXT) != 0);
+    spell_recheck_tokens(&spell, editor.data.items, editor.data.count,
+                         editor.tokens.items, editor.tokens.count,
+                         is_plain, &atlas);
+}
+
+static void spell_popup_open_for_span(const Spell_Span *sp)
+{
+    if (!sp || sp->end > editor.data.count || sp->begin >= sp->end) {
+        spell_popup.active = false;
+        return;
+    }
+
+    size_t wlen = sp->end - sp->begin;
+    if (wlen >= SPELL_MAX_WORD_BYTES) wlen = SPELL_MAX_WORD_BYTES - 1;
+    memcpy(spell_popup.original, editor.data.items + sp->begin, wlen);
+    spell_popup.original[wlen] = '\0';
+
+    spell_popup.span_begin = sp->begin;
+    spell_popup.span_end = sp->end;
+    spell_popup.suggestions_count = spell_suggest(
+        &spell, spell_popup.original, wlen, spell_popup.suggestions);
+    spell_popup.active = true;
+
+    // Highlight the misspelled word in the editor
+    editor.selection = true;
+    editor.select_begin = sp->begin;
+    editor.cursor = sp->end;
+    editor.scroll_y = 0.0f;
+}
+
+static void spell_jump_next_and_open(SDL_Window *window)
+{
+    if (!spell_is_active(&spell)) {
+        spell_set_mode(&spell, SPELL_MODE_PT_BR);
+        update_window_title(window, &editor, &fx, &ht);
+    }
+    spell_recheck_now();
+    const Spell_Span *next = spell_next_span(&spell, editor.cursor);
+    if (next) {
+        spell_popup_open_for_span(next);
+    } else {
+        spell_popup.active = false;
+        printf("Spell check: no misspelled words found!\n");
+    }
+}
+
+static void spell_open_at_cursor(SDL_Window *window)
+{
+    if (!spell_is_active(&spell)) {
+        spell_set_mode(&spell, SPELL_MODE_PT_BR);
+        update_window_title(window, &editor, &fx, &ht);
+    }
+    spell_recheck_now();
+    const Spell_Span *sp = spell_span_at(&spell, editor.cursor);
+    if (!sp) sp = spell_next_span(&spell, editor.cursor);
+    if (sp) {
+        spell_popup_open_for_span(sp);
+    } else {
+        spell_popup.active = false;
+        printf("Spell check: no misspelled words found!\n");
+    }
+}
+
+static void spell_popup_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
+{
+    if (!spell_popup.active || w <= 0 || h <= 0) return;
+
+    char header[128];
+    snprintf(header, sizeof(header), "ORTOGRAFIA (%s): \"%s\"",
+             spell_mode_name(spell.mode), spell_popup.original);
+    const char *footer = "[1-5] Substituir   [A] Adicionar   [I] Ignorar   [N] Próximo   [Esc] Fechar";
+
+    float max_w = measure_cstr_width(atlas_ptr, header);
+    float fw = measure_cstr_width(atlas_ptr, footer);
+    if (fw > max_w) max_w = fw;
+
+    char row_bufs[SPELL_MAX_SUGGESTIONS][96];
+    for (size_t i = 0; i < spell_popup.suggestions_count; ++i) {
+        snprintf(row_bufs[i], sizeof(row_bufs[i]), "  [%zu]  %s", i + 1, spell_popup.suggestions[i]);
+        float rw = measure_cstr_width(atlas_ptr, row_bufs[i]);
+        if (rw > max_w) max_w = rw;
+    }
+
+    size_t body_rows = spell_popup.suggestions_count > 0 ? spell_popup.suggestions_count : 1;
+    const float pad_x    = 64.0f;
+    const float row_step = 76.0f;
+    const float card_w   = max_w + 2.0f * pad_x;
+    const float card_h   = 136.0f + (float)body_rows * row_step + 110.0f;
+
+    Vec2f saved_pos = sr_ptr->camera_pos;
+    Vec2f saved_shake = sr_ptr->camera_shake;
+    float saved_scale = sr_ptr->camera_scale;
+
+    float scale_x = ((float)w * 0.88f) / card_w;
+    float scale_y = ((float)h * 0.55f) / card_h;
+    float scale = scale_x < scale_y ? scale_x : scale_y;
+    if (scale < 0.12f) scale = 0.12f;
+    if (scale > 0.50f) scale = 0.50f;
+
+    sr_ptr->resolution = vec2f((float)w, (float)h);
+    sr_ptr->camera_pos = vec2f(0.0f, 0.0f);
+    sr_ptr->camera_shake = vec2fs(0.0f);
+    sr_ptr->camera_scale = scale;
+
+    float left   = -card_w * 0.5f;
+    float bottom = -((float)h / (2.0f * scale)) + 48.0f;
+    float top    = bottom + card_h;
+
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+    simple_renderer_solid_rect(sr_ptr, vec2f(left, bottom), vec2f(card_w, card_h), hex_to_vec4f(0x13151CF5));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left, top - 8.0f), vec2f(card_w, 8.0f), hex_to_vec4f(0xFF4B4BFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left + pad_x, top - 116.0f), vec2f(card_w - 2.0f * pad_x, 3.0f), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_flush(sr_ptr);
+
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
+    Vec2f hp = vec2f(left + pad_x, top - 88.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, header, strlen(header), &hp, hex_to_vec4f(0xFF6B6BFF));
+
+    float y = top - 186.0f;
+    if (spell_popup.suggestions_count == 0) {
+        const char *none = "  (Nenhuma sugestão encontrada)";
+        Vec2f p = vec2f(left + pad_x, y);
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, none, strlen(none), &p, hex_to_vec4f(0x8892A8FF));
+    } else {
+        for (size_t i = 0; i < spell_popup.suggestions_count; ++i) {
+            Vec2f p = vec2f(left + pad_x, y - (float)i * row_step);
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, row_bufs[i], strlen(row_bufs[i]), &p, hex_to_vec4f(0xFFDD33FF));
+        }
+    }
+
+    Vec2f fp = vec2f(left + pad_x, bottom + 36.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, footer, strlen(footer), &fp, hex_to_vec4f(0x96A6C8FF));
+    simple_renderer_flush(sr_ptr);
+
+    sr_ptr->camera_pos = saved_pos;
+    sr_ptr->camera_shake = saved_shake;
+    sr_ptr->camera_scale = saved_scale;
+}
+
 int main(int argc, char **argv)
 {
     Errno err;
@@ -680,9 +847,13 @@ int main(int argc, char **argv)
     int hacker_chunk_arg = -1;
     float fx_intensity_arg = -1.0f;
     bool sound_enabled_arg = false;
+    const char *spell_arg = NULL;
+    bool wrap_arg = false;
+    size_t wrap_cols_arg = 80;
 
     fx_init(&fx);
     ht_init(&ht);
+    spell_init(&spell);
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -719,6 +890,22 @@ int main(int argc, char **argv)
             sound_enabled_arg = true;
         } else if (strcmp(argv[i], "--no-sound") == 0) {
             sound_enabled_arg = false;
+        } else if (strcmp(argv[i], "--spell") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ERROR: --spell requires a mode (off, pt_BR, en_US, both)\n");
+                return 1;
+            }
+            spell_arg = argv[++i];
+        } else if (strncmp(argv[i], "--spell=", 8) == 0) {
+            spell_arg = argv[i] + 8;
+        } else if (strcmp(argv[i], "--wrap") == 0) {
+            wrap_arg = true;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
+                wrap_cols_arg = (size_t)atoi(argv[++i]);
+            }
+        } else if (strncmp(argv[i], "--wrap=", 7) == 0) {
+            wrap_arg = true;
+            wrap_cols_arg = (size_t)atoi(argv[i] + 7);
         } else if (strcmp(argv[i], "--hacker-file") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "ERROR: --hacker-file requires a file path\n");
@@ -790,6 +977,16 @@ int main(int argc, char **argv)
     if (fx_intensity_arg > 0.0f) {
         fx_set_intensity(&fx, fx_intensity_arg);
     }
+    if (spell_arg != NULL) {
+        Spell_Mode sm = SPELL_MODE_OFF;
+        if (!spell_parse_mode(spell_arg, &sm)) {
+            fprintf(stderr, "ERROR: Invalid --spell mode `%s`. Expected: off, pt_BR, en_US, both\n", spell_arg);
+            return 1;
+        }
+        spell_set_mode(&spell, sm);
+    }
+    editor.word_wrap = wrap_arg;
+    editor.wrap_cols = wrap_cols_arg;
 
     if (lang_arg != NULL) {
         const Language_Spec *forced = language_find_by_name(lang_arg);
@@ -953,6 +1150,7 @@ int main(int argc, char **argv)
     bool file_browser = false;
     bool mouse_selecting = false;
     bool prev_dirty = editor.dirty;
+    uint64_t last_spell_version = 0;
     while (!quit) {
         const Uint32 start = SDL_GetTicks();
         SDL_Event event = {0};
@@ -971,6 +1169,35 @@ int main(int argc, char **argv)
                 if (show_help_overlay) {
                     if (event.key.keysym.sym == SDLK_ESCAPE) {
                         show_help_overlay = false;
+                    }
+                    break;
+                }
+                if (spell_popup.active) {
+                    SDL_Keycode sym = event.key.keysym.sym;
+                    if (sym == SDLK_ESCAPE) {
+                        spell_popup.active = false;
+                    } else if (sym >= SDLK_1 && sym <= SDLK_5) {
+                        size_t idx = (size_t)(sym - SDLK_1);
+                        if (idx < spell_popup.suggestions_count) {
+                            editor.selection = true;
+                            editor.select_begin = spell_popup.span_begin;
+                            editor.cursor = spell_popup.span_end;
+                            editor_insert_buf(&editor, spell_popup.suggestions[idx],
+                                              strlen(spell_popup.suggestions[idx]));
+                            spell_popup.active = false;
+                            spell_recheck_now();
+                            last_spell_version = editor.edit_version;
+                        }
+                    } else if (sym == SDLK_a) {
+                        spell_add_user_word(&spell, spell_popup.original, strlen(spell_popup.original));
+                        spell_popup.active = false;
+                        spell_recheck_now();
+                    } else if (sym == SDLK_i) {
+                        spell_ignore_word(&spell, spell_popup.original, strlen(spell_popup.original));
+                        spell_popup.active = false;
+                        spell_recheck_now();
+                    } else if (sym == SDLK_n || (sym == SDLK_F7 && (event.key.keysym.mod & KMOD_SHIFT))) {
+                        spell_jump_next_and_open(window);
                     }
                     break;
                 }
@@ -1268,6 +1495,7 @@ int main(int argc, char **argv)
                     const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
                     const bool ctrl  = (mod & KMOD_CTRL) != 0;
                     const bool shift = (mod & KMOD_SHIFT) != 0;
+                    const bool alt   = (mod & KMOD_ALT) != 0;
 
                     switch (event.key.keysym.sym) {
                     case SDLK_q: {
@@ -1277,7 +1505,15 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_s: {
-                        if (ctrl) {
+                        if (alt) {
+                            spell_cycle_mode(&spell);
+                            if (spell_is_active(&spell)) {
+                                spell_recheck_now();
+                                last_spell_version = editor.edit_version;
+                            }
+                            printf("Spell check: %s\n", spell_mode_name(spell.mode));
+                            update_window_title(window, &editor, &fx, &ht);
+                        } else if (ctrl) {
                             if (shift || editor.file_path.count == 0) {
                                 path_prompt_open(PROMPT_SAVE_AS);
                             } else {
@@ -1291,8 +1527,19 @@ int main(int argc, char **argv)
                         }
                     } break;
 
-                    case SDLK_z: {
+                    case SDLK_PERIOD: {
                         if (ctrl) {
+                            spell_open_at_cursor(window);
+                        }
+                    } break;
+
+                    case SDLK_z: {
+                        if (alt) {
+                            editor_toggle_word_wrap(&editor);
+                            printf("Word wrap: %s (%zu cols)\n",
+                                   editor.word_wrap ? "ON" : "OFF", editor.wrap_cols);
+                            update_window_title(window, &editor, &fx, &ht);
+                        } else if (ctrl) {
                             editor.scroll_y = 0.0f;
                             if (shift) {
                                 editor_redo(&editor);
@@ -1416,8 +1663,12 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_F7: {
-                        fx_toggle(&fx, FX_GLITCH);
-                        update_window_title(window, &editor, &fx, &ht);
+                        if (shift) {
+                            spell_jump_next_and_open(window);
+                        } else {
+                            fx_toggle(&fx, FX_GLITCH);
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
                     }
                     break;
 
@@ -1644,7 +1895,7 @@ int main(int argc, char **argv)
                     // Clamp scroll offset relative to document height
                     float cursor_y = editor_cursor_world_pos(&editor, &atlas).y;
                     float top_limit = -cursor_y;
-                    float bottom_limit = -(float)editor.lines.count * FREE_GLYPH_FONT_SIZE - cursor_y;
+                    float bottom_limit = -(float)editor.visual_lines.count * FREE_GLYPH_FONT_SIZE - cursor_y;
                     if (editor.scroll_y > top_limit) editor.scroll_y = top_limit;
                     if (editor.scroll_y < bottom_limit) editor.scroll_y = bottom_limit;
                 }
@@ -1652,8 +1903,8 @@ int main(int argc, char **argv)
             break;
 
             case SDL_TEXTINPUT: {
-                if (show_help_overlay) {
-                    // Ignore text input while help overlay is visible
+                if (show_help_overlay || spell_popup.active) {
+                    // Ignore text input while modal overlay is visible
                 } else if (path_prompt.active) {
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
@@ -1693,6 +1944,17 @@ int main(int argc, char **argv)
             update_window_title(window, &editor, &fx, &ht);
         }
 
+        if (spell_is_active(&spell) && !ht.active) {
+            if (editor.edit_version != last_spell_version) {
+                last_spell_version = editor.edit_version;
+                spell.needs_recheck = true;
+                spell.dirty_since_ms = start;
+            }
+            if (spell.needs_recheck && (start - spell.dirty_since_ms >= 200)) {
+                spell_recheck_now();
+            }
+        }
+
         int w, h;
         SDL_GetWindowSize(window, &w, &h);
         glViewport(0, 0, w, h);
@@ -1715,11 +1977,14 @@ int main(int argc, char **argv)
         if (file_browser) {
             fb_render(&fb, window, &atlas, &sr);
         } else {
-            editor_render(window, &atlas, &sr, &editor, &fx);
+            editor_render(window, &atlas, &sr, &editor, &fx, ht.active ? NULL : &spell);
         }
 
         if (path_prompt.active) {
             path_prompt_render(&path_prompt, w, h, &atlas, &sr);
+        }
+        if (spell_popup.active) {
+            spell_popup_render(w, h, &atlas, &sr);
         }
         if (show_help_overlay) {
             help_overlay_render(w, h, &atlas, &sr);
@@ -1736,6 +2001,7 @@ int main(int argc, char **argv)
         }
     }
 
+    spell_free(&spell);
     audio_shutdown(&audio);
     free(path_prompt.input.items);
     free(path_prompt.error.items);
