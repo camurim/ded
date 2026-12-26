@@ -8,7 +8,7 @@
 // Plain Text (Fallback)
 // ============================================================================
 static const char *const plain_aliases[] = {"txt", "text", "none"};
-static const char *const plain_exts[]    = {"txt", "text", "log", "md"};
+static const char *const plain_exts[]    = {"txt", "text", "log"};
 
 static const Language_Spec lang_plain = {
     .id = "plain",
@@ -393,6 +393,23 @@ static const Language_Spec lang_sql = {
 };
 
 // ============================================================================
+// Markdown
+// ============================================================================
+static const char *const md_aliases[] = {"md"};
+static const char *const md_exts[]    = {"md", "markdown"};
+
+static const Language_Spec lang_markdown = {
+    .id = "markdown",
+    .display_name = "Markdown",
+    .aliases = md_aliases,
+    .aliases_count = ARRAY_LEN(md_aliases),
+    .extensions = md_exts,
+    .extensions_count = ARRAY_LEN(md_exts),
+    .line_comment = ">",
+    .flags = LANG_FLAG_BACKTICK_STRINGS | LANG_FLAG_PREPROC_HASH,
+};
+
+// ============================================================================
 // Registry
 // ============================================================================
 static const Language_Spec *const languages[] = {
@@ -408,6 +425,7 @@ static const Language_Spec *const languages[] = {
     &lang_yaml,
     &lang_shell,
     &lang_sql,
+    &lang_markdown,
 };
 
 static bool str_eq_ci_n(const char *a, const char *b, size_t len)

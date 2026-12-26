@@ -205,3 +205,81 @@ void free_glyph_atlas_render_line_sized(Free_Glyph_Atlas *atlas, Simple_Renderer
         i += step;
     }
 }
+
+float free_glyph_atlas_measure_styled(const Free_Glyph_Atlas *atlas, const char *text, size_t text_size, float scale)
+{
+    float width = 0.0f;
+    size_t i = 0;
+    while (i < text_size) {
+        uint32_t cp = 0;
+        size_t step = utf8_decode(text + i, text_size - i, &cp);
+        if (step == 0) break;
+        Glyph_Metric metric = atlas->metrics[map_codepoint_to_metric(cp)];
+        width += metric.ax * scale;
+        i += step;
+    }
+    return width;
+}
+
+static void emit_glyph_quad_styled(
+    Simple_Renderer *sr,
+    float x, float top_y, float w, float h,
+    Vec2f uvp, Vec2f uvs,
+    Vec4f color,
+    float italic_skew)
+{
+    // p0=top-left, p1=top-right, p2=bottom-left, p3=bottom-right (matching simple_renderer_image_rect)
+    Vec2f p0 = vec2f(x + italic_skew, top_y);
+    Vec2f p1 = vec2f(x + w + italic_skew, top_y);
+    Vec2f p2 = vec2f(x, top_y - h);
+    Vec2f p3 = vec2f(x + w, top_y - h);
+
+    Vec2f uv0 = uvp;
+    Vec2f uv1 = vec2f(uvp.x + uvs.x, uvp.y);
+    Vec2f uv2 = vec2f(uvp.x, uvp.y + uvs.y);
+    Vec2f uv3 = vec2f(uvp.x + uvs.x, uvp.y + uvs.y);
+
+    simple_renderer_quad(sr, p0, p1, p2, p3, color, color, color, color, uv0, uv1, uv2, uv3);
+}
+
+void free_glyph_atlas_render_styled(
+    const Free_Glyph_Atlas *atlas,
+    Simple_Renderer *sr,
+    const char *text,
+    size_t text_size,
+    Vec2f *pos,
+    Vec4f color,
+    float scale,
+    bool bold,
+    bool italic)
+{
+    size_t i = 0;
+    while (i < text_size) {
+        uint32_t cp = 0;
+        size_t step = utf8_decode(text + i, text_size - i, &cp);
+        if (step == 0) break;
+
+        Glyph_Metric metric = atlas->metrics[map_codepoint_to_metric(cp)];
+        float x2    = pos->x + metric.bl * scale;
+        float top_y = pos->y + metric.bt * scale;
+        float w     = metric.bw * scale;
+        float h     = metric.bh * scale;
+
+        pos->x += metric.ax * scale;
+        pos->y += metric.ay * scale;
+
+        if (w > 0.0f && h > 0.0f) {
+            Vec2f uvp = vec2f(metric.tx, metric.ty);
+            Vec2f uvs = vec2f(metric.bw / (float)atlas->atlas_width,
+                              metric.bh / (float)atlas->atlas_height);
+            float skew = italic ? (h * 0.22f) : 0.0f;
+
+            emit_glyph_quad_styled(sr, x2, top_y, w, h, uvp, uvs, color, skew);
+            if (bold) {
+                emit_glyph_quad_styled(sr, x2 + 1.8f * scale, top_y, w, h, uvp, uvs, color, skew);
+            }
+        }
+
+        i += step;
+    }
+}

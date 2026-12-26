@@ -27,6 +27,7 @@
 #include "./hacker_typer.h"
 #include "./audio.h"
 #include "./spell.h"
+#include "./markdown.h"
 #include "./app_icon.h"
 #include "./sv.h"
 
@@ -63,6 +64,7 @@ static Effects_System fx = {0};
 static Hacker_Typer ht = {0};
 static Typewriter_Audio audio = {0};
 static Spell_Checker spell = {0};
+static Markdown_Preview md_preview = {0};
 
 typedef struct {
     bool active;
@@ -118,7 +120,7 @@ static void print_usage(const char *program)
     printf("  F11/F12: Decrease/Increase effect intensity\n");
     printf("  Ctrl+M: Toggle mechanical typewriter sound\n");
     printf("  Alt+S: Cycle spell check (OFF/PT-BR/EN-US/PT+EN) | Ctrl+.: Fix word | Shift+F7: Next typo\n");
-    printf("  Alt+Z: Toggle soft word wrap (80 cols)\n");
+    printf("  Alt+Z: Toggle soft word wrap (80 cols) | Alt+M: Toggle Markdown preview\n");
     printf("Hacker Typer shortcuts:\n");
     printf("  Any printable key / Enter: Reveal next chunk | Backspace: Undo 1 char\n");
     printf("  Tab / Ctrl+N: Next file | Ctrl+P: Prev file | Ctrl+[/]: Chunk size -/+\n");
@@ -155,15 +157,16 @@ static void update_window_title(SDL_Window *window, const Editor *ed, const Effe
         snprintf(spell_mark, sizeof(spell_mark), " | SPELL:%s", spell_mode_name(spell.mode));
     }
     const char *wrap_mark = ed->word_wrap ? " | WRAP" : "";
+    const char *md_mark   = md_preview.active ? " | MD PREVIEW" : "";
     if (hacker && hacker->active) {
         size_t idx = hacker->queue.count > 0 ? (hacker->current_file_index + 1) : 0;
         snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s%s%s%s",
                  idx, hacker->queue.count, hacker->chunk_size,
                  path ? path : "(empty)", lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
     } else if (path) {
-        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s%s%s%s", path, dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
+        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s%s%s%s%s", path, dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark, md_mark);
     } else {
-        snprintf(title, sizeof(title), "ded%s [%s] | %s%s%s%s", dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark);
+        snprintf(title, sizeof(title), "ded%s [%s] | %s%s%s%s%s", dirty_mark, lang_name, fx_buf, sfx_mark, spell_mark, wrap_mark, md_mark);
     }
     SDL_SetWindowTitle(window, title);
 }
@@ -552,6 +555,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "Tab / Shift+Tab", "Indentar / Desindentar" },
         { "Home / PgUp/Dn",  "Home inteligente / Paginar" },
         { "Alt+Z",           "Quebra automática de linha (wrap)" },
+        { "Alt+M",           "Preview renderizado de Markdown" },
         { "Mouse",           "Clique, 2x palavra, 3x linha, scroll" },
         { "F3",              "Explorador (Ctrl+H ou . ocultos)" },
         { "Ctrl+Q",          "Sair do editor" },
@@ -979,6 +983,7 @@ int main(int argc, char **argv)
     fx_init(&fx);
     ht_init(&ht);
     spell_init(&spell);
+    md_init(&md_preview);
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -1323,6 +1328,53 @@ int main(int argc, char **argv)
                         spell_recheck_now();
                     } else if (sym == SDLK_n || (sym == SDLK_F7 && (event.key.keysym.mod & KMOD_SHIFT))) {
                         spell_jump_next_and_open(window);
+                    }
+                    break;
+                }
+                if (md_preview.active) {
+                    const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
+                    const bool alt  = (mod & KMOD_ALT) != 0;
+                    const bool ctrl = (mod & KMOD_CTRL) != 0;
+                    switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: {
+                        md_preview.active = false;
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_m: {
+                        if (alt) {
+                            md_preview.active = false;
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
+                    } break;
+
+                    case SDLK_q: {
+                        if (ctrl) quit = true;
+                    } break;
+
+                    case SDLK_UP:       md_scroll_by(&md_preview, -180.0f); break;
+                    case SDLK_DOWN:     md_scroll_by(&md_preview,  180.0f); break;
+                    case SDLK_PAGEUP:   md_scroll_by(&md_preview, -900.0f); break;
+                    case SDLK_PAGEDOWN: md_scroll_by(&md_preview,  900.0f); break;
+                    case SDLK_HOME:     md_scroll_to_top(&md_preview);      break;
+                    case SDLK_END:      md_scroll_to_bottom(&md_preview);   break;
+
+                    case SDLK_F5: {
+                        simple_renderer_reload_shaders(&sr);
+                    } break;
+
+                    case SDLK_F7: {
+                        fx_toggle(&fx, FX_GLITCH);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_F8: {
+                        fx_toggle(&fx, FX_CRT_GLOW);
+                        update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    default:
+                        break;
                     }
                     break;
                 }
@@ -1787,7 +1839,12 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_m: {
-                        if (ctrl) {
+                        if (alt) {
+                            editor_stop_search(&editor);
+                            md_preview.active = true;
+                            md_reset_scroll(&md_preview);
+                            update_window_title(window, &editor, &fx, &ht);
+                        } else if (ctrl) {
                             audio_toggle(&audio);
                             if (audio_is_enabled(&audio)) {
                                 audio_play(&audio, AUDIO_SOUND_KEY);
@@ -2118,7 +2175,9 @@ int main(int argc, char **argv)
             break;
 
             case SDL_MOUSEWHEEL: {
-                if (!file_browser && !ht.active) {
+                if (md_preview.active) {
+                    md_scroll_by(&md_preview, -(float)event.wheel.y * 220.0f);
+                } else if (!file_browser && !ht.active) {
                     editor.scroll_y += (float)event.wheel.y * FREE_GLYPH_FONT_SIZE * 2.5f;
                     // Clamp scroll offset relative to document height
                     float cursor_y = editor_cursor_world_pos(&editor, &atlas).y;
@@ -2131,7 +2190,7 @@ int main(int argc, char **argv)
             break;
 
             case SDL_TEXTINPUT: {
-                if (show_help_overlay || spell_popup.active) {
+                if (show_help_overlay || spell_popup.active || md_preview.active) {
                     // Ignore text input while modal overlay is visible
                 } else if (path_prompt.active) {
                     const char *text = event.text.text;
@@ -2216,6 +2275,8 @@ int main(int argc, char **argv)
 
         if (file_browser) {
             fb_render(&fb, window, &atlas, &sr);
+        } else if (md_preview.active) {
+            md_render(&md_preview, editor.data.items, editor.data.count, window, &atlas, &sr);
         } else {
             editor_render(window, &atlas, &sr, &editor, &fx, ht.active ? NULL : &spell);
         }
@@ -2244,6 +2305,7 @@ int main(int argc, char **argv)
         }
     }
 
+    md_free(&md_preview);
     spell_free(&spell);
     audio_shutdown(&audio);
     free(path_prompt.input.items);

@@ -228,6 +228,7 @@ SRC=(
     src/hacker_typer.c
     src/audio.c
     src/spell.c
+    src/markdown.c
 )
 
 # shellcheck disable=SC2046

@@ -27,7 +27,8 @@ SRC := src/main.c \
        src/effects.c \
        src/hacker_typer.c \
        src/audio.c \
-       src/spell.c
+       src/spell.c \
+       src/markdown.c
 
 TARGET := ded
 
