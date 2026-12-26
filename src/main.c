@@ -111,13 +111,14 @@ static void print_usage(const char *program)
     printf("      --sound / --no-sound Enable or disable typewriter sound (default: off)\n");
     printf("      --spell <mode>       Spell check mode: off, pt_BR, en_US, both (default: off)\n");
     printf("      --wrap [cols]        Enable soft word wrap (default: off; default width: 80 cols)\n");
+    printf("      --fullscreen         Start in fullscreen mode\n");
     printf("      --hacker-file <path> Start in Hacker Typer mode using a single file\n");
     printf("      --hacker-dir <path>  Start in Hacker Typer mode scanning a project directory\n");
     printf("      --hacker <path>      Start in Hacker Typer mode (auto-detects file or dir)\n");
     printf("      --hacker-chunk <n>   Characters revealed per keystroke (1..16, default 3)\n");
     printf("  -h, --help               Show this help message\n");
     printf("Runtime shortcuts:\n");
-    printf("  F1: Quick keyboard shortcuts help\n");
+    printf("  F1: Quick keyboard shortcuts help | Alt+Enter: Toggle fullscreen\n");
     printf("  F4: Toggle Hacker Typer | Shift+F4: Enter Hacker Typer path (file or dir)\n");
     printf("  F3: File browser (F4: Hacker Typer on item, Shift+F4: on current dir, Ctrl+H/.: hidden)\n");
     printf("  F5: Reload shaders | F6: Cycle language\n");
@@ -554,6 +555,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "Ctrl+S / F2",          "Salvar arquivo" },
         { "Ctrl+Shift+S / Sh+F2", "Salvar como (prompt)" },
         { "F3",                   "Abrir explorador de arquivos" },
+        { "Alt+Enter",            "Alternar modo tela cheia (fullscreen)" },
         { "Ctrl+Q",               "Sair do editor" },
         { "", "" },
         { NULL, "EDIÇÃO & HISTÓRICO" },
@@ -1024,6 +1026,7 @@ int main(int argc, char **argv)
     const char *spell_arg = NULL;
     bool wrap_arg = false;
     size_t wrap_cols_arg = 80;
+    bool fullscreen_arg = false;
 
     fx_init(&fx);
     ht_init(&ht);
@@ -1081,6 +1084,8 @@ int main(int argc, char **argv)
         } else if (strncmp(argv[i], "--wrap=", 7) == 0) {
             wrap_arg = true;
             wrap_cols_arg = (size_t)atoi(argv[i] + 7);
+        } else if (strcmp(argv[i], "--fullscreen") == 0) {
+            fullscreen_arg = true;
         } else if (strcmp(argv[i], "--hacker-file") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "ERROR: --hacker-file requires a file path\n");
@@ -1260,6 +1265,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (fullscreen_arg) {
+        SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    }
+
     {
         SDL_Surface *icon_surface = SDL_CreateRGBSurfaceWithFormatFrom(
             (void *)app_icon_rgba,
@@ -1340,6 +1349,12 @@ int main(int argc, char **argv)
             case SDL_KEYDOWN: {
                 if (event.key.keysym.sym == SDLK_q && (event.key.keysym.mod & KMOD_CTRL)) {
                     quit = true;
+                    break;
+                }
+                if (event.key.keysym.sym == SDLK_RETURN && (event.key.keysym.mod & KMOD_ALT)) {
+                    Uint32 flags = SDL_GetWindowFlags(window);
+                    bool is_fs = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+                    SDL_SetWindowFullscreen(window, is_fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
                     break;
                 }
                 if (event.key.keysym.sym == SDLK_F1) {
