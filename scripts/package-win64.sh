@@ -229,6 +229,7 @@ SRC=(
     src/audio.c
     src/spell.c
     src/markdown.c
+    src/config.c
 )
 
 # shellcheck disable=SC2046

@@ -31,6 +31,7 @@
 #include "./audio.h"
 #include "./spell.h"
 #include "./markdown.h"
+#include "./config.h"
 #include "./app_icon.h"
 #include "./sv.h"
 
@@ -112,6 +113,7 @@ static void print_usage(const char *program)
     printf("      --spell <mode>       Spell check mode: off, pt_BR, en_US, both (default: off)\n");
     printf("      --wrap [cols]        Enable soft word wrap (default: off; default width: 80 cols)\n");
     printf("      --fullscreen         Start in fullscreen mode\n");
+    printf("      --reset-config       Reset saved preferences to factory defaults\n");
     printf("      --hacker-file <path> Start in Hacker Typer mode using a single file\n");
     printf("      --hacker-dir <path>  Start in Hacker Typer mode scanning a project directory\n");
     printf("      --hacker <path>      Start in Hacker Typer mode (auto-detects file or dir)\n");
@@ -119,6 +121,7 @@ static void print_usage(const char *program)
     printf("  -h, --help               Show this help message\n");
     printf("Runtime shortcuts:\n");
     printf("  F1: Quick keyboard shortcuts help | Alt+Enter: Toggle fullscreen\n");
+    printf("  Ctrl+Shift+R: Reset all preferences to factory defaults\n");
     printf("  F4: Toggle Hacker Typer | Shift+F4: Enter Hacker Typer path (file or dir)\n");
     printf("  F3: File browser (F4: Hacker Typer on item, Shift+F4: on current dir, Ctrl+H/.: hidden)\n");
     printf("  F5: Reload shaders | F6: Cycle language\n");
@@ -556,6 +559,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "Ctrl+Shift+S / Sh+F2", "Salvar como (prompt)" },
         { "F3",                   "Abrir explorador de arquivos" },
         { "Alt+Enter",            "Alternar modo tela cheia (fullscreen)" },
+        { "Ctrl+Shift+R",         "Restaurar configurações padrão" },
         { "Ctrl+Q",               "Sair do editor" },
         { "", "" },
         { NULL, "EDIÇÃO & HISTÓRICO" },
@@ -1010,6 +1014,52 @@ static void find_replace_render(const Editor *ed, int w, int h, Free_Glyph_Atlas
     sr_ptr->camera_scale = saved_scale;
 }
 
+static void save_current_config(SDL_Window *window)
+{
+    App_Config cfg;
+    config_defaults(&cfg);
+    cfg.fx_mask       = fx.enabled_mask;
+    cfg.fx_intensity  = fx.intensity;
+    cfg.sound_enabled = audio_is_enabled(&audio);
+    cfg.spell_mode    = spell.mode;
+    cfg.word_wrap     = editor.word_wrap;
+    cfg.wrap_cols     = editor.wrap_cols > 0 ? editor.wrap_cols : 80;
+    cfg.show_hidden   = fb.show_hidden;
+    cfg.hacker_chunk  = ht.chunk_size;
+    if (window) {
+        Uint32 flags = SDL_GetWindowFlags(window);
+        cfg.fullscreen = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+    }
+    config_save(&cfg);
+}
+
+static void apply_config_to_runtime(const App_Config *cfg, SDL_Window *window)
+{
+    fx.enabled_mask = cfg->fx_mask;
+    fx_set_intensity(&fx, cfg->fx_intensity);
+    audio_set_volume(&audio, fx.intensity * 0.50f);
+    audio_set_enabled(&audio, cfg->sound_enabled);
+    spell_set_mode(&spell, cfg->spell_mode);
+    editor_set_word_wrap(&editor, cfg->word_wrap, cfg->wrap_cols);
+    ht_set_chunk_size(&ht, cfg->hacker_chunk);
+    if (fb.show_hidden != cfg->show_hidden) {
+        fb_toggle_hidden(&fb);
+    }
+    if (window) {
+        SDL_SetWindowFullscreen(window, cfg->fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+    }
+}
+
+static void reset_to_defaults(SDL_Window *window)
+{
+    App_Config cfg;
+    config_reset(&cfg);
+    apply_config_to_runtime(&cfg, window);
+    spell_popup.active = false;
+    update_window_title(window, &editor, &fx, &ht);
+    printf("Preferences reset to factory defaults!\n");
+}
+
 int main(int argc, char **argv)
 {
     Errno err;
@@ -1022,11 +1072,12 @@ int main(int argc, char **argv)
     const char *hacker_auto_arg = NULL;
     int hacker_chunk_arg = -1;
     float fx_intensity_arg = -1.0f;
-    bool sound_enabled_arg = false;
+    int sound_arg = -1; // -1 = use saved config, 0 = off, 1 = on
     const char *spell_arg = NULL;
-    bool wrap_arg = false;
-    size_t wrap_cols_arg = 80;
+    int wrap_arg = -1; // -1 = use saved config, 1 = on
+    size_t wrap_cols_arg = 0;
     bool fullscreen_arg = false;
+    bool reset_config_arg = false;
 
     fx_init(&fx);
     ht_init(&ht);
@@ -1065,9 +1116,9 @@ int main(int argc, char **argv)
         } else if (strncmp(argv[i], "--fx-intensity=", 15) == 0) {
             fx_intensity_arg = (float)atof(argv[i] + 15);
         } else if (strcmp(argv[i], "--sound") == 0) {
-            sound_enabled_arg = true;
+            sound_arg = 1;
         } else if (strcmp(argv[i], "--no-sound") == 0) {
-            sound_enabled_arg = false;
+            sound_arg = 0;
         } else if (strcmp(argv[i], "--spell") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "ERROR: --spell requires a mode (off, pt_BR, en_US, both)\n");
@@ -1077,15 +1128,17 @@ int main(int argc, char **argv)
         } else if (strncmp(argv[i], "--spell=", 8) == 0) {
             spell_arg = argv[i] + 8;
         } else if (strcmp(argv[i], "--wrap") == 0) {
-            wrap_arg = true;
+            wrap_arg = 1;
             if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
                 wrap_cols_arg = (size_t)atoi(argv[++i]);
             }
         } else if (strncmp(argv[i], "--wrap=", 7) == 0) {
-            wrap_arg = true;
+            wrap_arg = 1;
             wrap_cols_arg = (size_t)atoi(argv[i] + 7);
         } else if (strcmp(argv[i], "--fullscreen") == 0) {
             fullscreen_arg = true;
+        } else if (strcmp(argv[i], "--reset-config") == 0) {
+            reset_config_arg = true;
         } else if (strcmp(argv[i], "--hacker-file") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "ERROR: --hacker-file requires a file path\n");
@@ -1127,6 +1180,26 @@ int main(int argc, char **argv)
         }
     }
 
+    // Load persistent user config (or reset if --reset-config was passed)
+    App_Config saved_cfg;
+    if (reset_config_arg) {
+        config_reset(&saved_cfg);
+        printf("Configuration reset to factory defaults.\n");
+    } else {
+        config_load(&saved_cfg);
+    }
+
+    // Apply saved config first, then let explicit CLI flags override for this session
+    fx.enabled_mask = saved_cfg.fx_mask;
+    fx_set_intensity(&fx, saved_cfg.fx_intensity);
+    spell_set_mode(&spell, saved_cfg.spell_mode);
+    editor.word_wrap = saved_cfg.word_wrap;
+    editor.wrap_cols = saved_cfg.wrap_cols;
+    ht_set_chunk_size(&ht, saved_cfg.hacker_chunk);
+    fb.show_hidden = saved_cfg.show_hidden;
+    bool start_sound = saved_cfg.sound_enabled;
+    bool start_fullscreen = saved_cfg.fullscreen;
+
     if (hacker_chunk_arg > 0) {
         ht_set_chunk_size(&ht, (size_t)hacker_chunk_arg);
     }
@@ -1150,12 +1223,15 @@ int main(int argc, char **argv)
 
     if (fx_arg != NULL) {
         if (!fx_parse_spec(&fx, fx_arg)) {
-            fprintf(stderr, "ERROR: Invalid --fx value `%s`. Expected comma-separated: all, none, glitch, crt, pulse, decrypt\n", fx_arg);
+            fprintf(stderr, "ERROR: Invalid --fx value `%s`. Expected comma-separated: all, none, glitch, crt, pulse, decrypt, flames\n", fx_arg);
             return 1;
         }
     }
     if (fx_intensity_arg > 0.0f) {
         fx_set_intensity(&fx, fx_intensity_arg);
+    }
+    if (sound_arg >= 0) {
+        start_sound = (sound_arg != 0);
     }
     if (spell_arg != NULL) {
         Spell_Mode sm = SPELL_MODE_OFF;
@@ -1165,8 +1241,13 @@ int main(int argc, char **argv)
         }
         spell_set_mode(&spell, sm);
     }
-    editor.word_wrap = wrap_arg;
-    editor.wrap_cols = wrap_cols_arg;
+    if (wrap_arg > 0) {
+        editor.word_wrap = true;
+        if (wrap_cols_arg > 0) editor.wrap_cols = wrap_cols_arg;
+    }
+    if (fullscreen_arg) {
+        start_fullscreen = true;
+    }
 
     if (lang_arg != NULL) {
         const Language_Spec *forced = language_find_by_name(lang_arg);
@@ -1252,7 +1333,7 @@ int main(int argc, char **argv)
     }
 
     audio_init(&audio);
-    audio_set_enabled(&audio, sound_enabled_arg);
+    audio_set_enabled(&audio, start_sound);
     audio_set_volume(&audio, fx.intensity * 0.50f);
 
     SDL_Window *window =
@@ -1265,7 +1346,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (fullscreen_arg) {
+    if (start_fullscreen) {
         SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
     }
 
@@ -1355,6 +1436,13 @@ int main(int argc, char **argv)
                     Uint32 flags = SDL_GetWindowFlags(window);
                     bool is_fs = (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
                     SDL_SetWindowFullscreen(window, is_fs ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+                    save_current_config(window);
+                    break;
+                }
+                if (event.key.keysym.sym == SDLK_r &&
+                    (event.key.keysym.mod & KMOD_CTRL) &&
+                    (event.key.keysym.mod & KMOD_SHIFT)) {
+                    reset_to_defaults(window);
                     break;
                 }
                 if (event.key.keysym.sym == SDLK_F1) {
@@ -2386,6 +2474,9 @@ int main(int argc, char **argv)
             SDL_Delay(delta_time_ms - duration);
         }
     }
+
+    // Persist current user preferences before exiting
+    save_current_config(window);
 
     // Immediately pause audio and close window so i3/WM never waits on a suspended PipeWire/PulseAudio thread
     audio_set_enabled(&audio, false);
