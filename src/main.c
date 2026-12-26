@@ -91,6 +91,8 @@ typedef struct {
 
 static Path_Prompt path_prompt = {0};
 static bool show_help_overlay = false;
+static int help_overlay_page = 0;
+#define HELP_OVERLAY_PAGES 2
 
 // TODO: display errors reported via flash_error right in the text editor window somehow
 #define flash_error(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while(0)
@@ -528,7 +530,7 @@ static void path_prompt_render(const Path_Prompt *pp, int w, int h, Free_Glyph_A
 }
 
 typedef struct {
-    const char *key;
+    const char *key;  // NULL => category header, "" => spacer row
     const char *desc;
 } Help_Entry;
 
@@ -543,51 +545,85 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
 {
     if (!show_help_overlay || w <= 0 || h <= 0) return;
 
-    static const Help_Entry left_col[] = {
-        { NULL, "EDIÇÃO & ARQUIVO" },
-        { "Ctrl+S / F2",     "Salvar arquivo" },
-        { "Ctrl+Shift+S",    "Salvar como (ou Shift+F2)" },
-        { "Ctrl+Z / Ctrl+Y", "Desfazer / Refazer" },
-        { "Ctrl+X / C / V",  "Recortar / Copiar / Colar" },
-        { "Ctrl+A / Ctrl+F", "Selecionar tudo / Buscar" },
-        { "Ctrl+H",          "Buscar e substituir (Find/Replace)" },
-        { "Ctrl+Bksp / Del", "Apagar palavra esq. / dir." },
-        { "Tab / Shift+Tab", "Indentar / Desindentar" },
-        { "Home / PgUp/Dn",  "Home inteligente / Paginar" },
-        { "Alt+Z",           "Quebra automática de linha (wrap)" },
-        { "Alt+M",           "Preview renderizado de Markdown" },
-        { "Mouse",           "Clique, 2x palavra, 3x linha, scroll" },
-        { "F3",              "Explorador (Ctrl+H ou . ocultos)" },
-        { "Ctrl+Q",          "Sair do editor" },
+    // Page 1: Arquivos, Edição, Navegação, Busca & Texto
+    static const Help_Entry p1_left[] = {
+        { NULL, "ARQUIVOS & JANELA" },
+        { "Ctrl+S / F2",          "Salvar arquivo" },
+        { "Ctrl+Shift+S / Sh+F2", "Salvar como (prompt)" },
+        { "F3",                   "Abrir explorador de arquivos" },
+        { "Ctrl+Q",               "Sair do editor" },
+        { "", "" },
+        { NULL, "EDIÇÃO & HISTÓRICO" },
+        { "Ctrl+Z / Ctrl+Y",      "Desfazer / Refazer (ou Ctrl+Sh+Z)" },
+        { "Ctrl+X / C / V",       "Recortar / Copiar / Colar" },
+        { "Ctrl+A",               "Selecionar tudo" },
+        { "Ctrl+Bksp / Del",      "Apagar palavra esq. / dir." },
+        { "Tab / Shift+Tab",      "Indentar / Desindentar linhas" },
+    };
+    static const Help_Entry p1_right[] = {
+        { NULL, "NAVEGAÇÃO & MOUSE" },
+        { "Home / End",           "Home inteligente / Fim da linha" },
+        { "Ctrl+Home / End",      "Início / Fim do arquivo" },
+        { "Ctrl+Left / Right",    "Pular palavra esq. / dir." },
+        { "PageUp / PageDown",    "Avançar / Recuar 20 linhas" },
+        { "Mouse",                "Clique, 2x palavra, 3x linha, scroll" },
+        { "", "" },
+        { NULL, "BUSCA & LEITURA" },
+        { "Ctrl+F",               "Buscar (Enter / Shift+Enter)" },
+        { "Ctrl+H",               "Buscar e substituir (Ctrl+Enter: tudo)" },
+        { "Alt+C",                "Case-sensitive na busca [Aa]" },
+        { "Alt+Z",                "Quebra automática de linha (Wrap)" },
+        { "Alt+M",                "Preview renderizado de Markdown" },
     };
 
-    static const Help_Entry right_col[] = {
-        { NULL, "EFEITOS & LINGUAGEM" },
-        { "F5",              "Recarregar shaders ao vivo" },
-        { "F6",              "Alternar linguagem de sintaxe" },
-        { "F7",              "Glitch (aberração + tremor)" },
-        { "F8",              "CRT / Phosphor Glow / Scanlines" },
-        { "F9",              "Pulso do cursor & partículas" },
-        { "F10",             "Transição Decrypt / Scramble" },
-        { "F11 / F12",       "Intensidade dos efeitos (- / +)" },
-        { "Ctrl+M",          "Som de máquina de escrever" },
-        { "Alt+S",           "Ortografia (OFF/PT-BR/EN/PT+EN)" },
-        { "Ctrl+. / Sh+F7",  "Corrigir palavra / Próximo erro" },
+    // Page 2: Efeitos, Som, Ortografia, Hacker Typer & Explorador
+    static const Help_Entry p2_left[] = {
+        { NULL, "EFEITOS VISUAIS & SOM" },
+        { "F5",                   "Recarregar shaders ao vivo" },
+        { "F6",                   "Alternar linguagem de sintaxe" },
+        { "F7",                   "Glitch (aberração + tremor)" },
+        { "F8",                   "CRT / Phosphor Glow / Scanlines" },
+        { "F9",                   "Pulso do cursor & partículas (WPM)" },
+        { "F10",                  "Transição Decrypt / Scramble" },
+        { "F11 / F12",            "Intensidade e volume (- / +)" },
+        { "Ctrl+M",               "Som de máquina de escrever" },
+        { "", "" },
+        { NULL, "CORREÇÃO ORTOGRÁFICA" },
+        { "Alt+S",                "Modo (OFF / PT-BR / EN-US / PT+EN)" },
+        { "Ctrl+. / Shift+F7",    "Corrigir palavra / Próximo erro" },
+    };
+    static const Help_Entry p2_right[] = {
         { NULL, "HACKER TYPER" },
-        { "F4",              "Alternar (no F3: item selecionado)" },
-        { "Shift+F4",        "Digitar caminho (no F3: pasta atual)" },
-        { "Tab / Ctrl+N/P",  "Próximo / anterior arquivo" },
-        { "Ctrl+[ / Ctrl+]", "Tamanho do chunk (- / +)" },
+        { "F4",                   "Ligar / desligar modo Hacker Typer" },
+        { "Shift+F4",             "Digitar caminho (arquivo ou pasta)" },
+        { "Tab / Ctrl+N / P",     "Próximo / anterior arquivo da fila" },
+        { "Ctrl+[ / Ctrl+]",      "Tamanho do chunk (- / +)" },
+        { "Backspace",            "Voltar 1 caractere no stream" },
+        { "Esc / Ctrl+Q",         "Sair do modo Hacker Typer" },
+        { "", "" },
+        { NULL, "EXPLORADOR DE ARQUIVOS (F3)" },
+        { "Up / Down / Enter",    "Navegar e abrir pasta/arquivo" },
+        { "Ctrl+H ou .",          "Exibir / ocultar arquivos ocultos" },
+        { "F4 / Shift+F4",        "Hacker Typer no item / pasta atual" },
+        { "Esc / F3",             "Fechar explorador" },
     };
 
-    const size_t left_count  = sizeof(left_col) / sizeof(left_col[0]);
-    const size_t right_count = sizeof(right_col) / sizeof(right_col[0]);
-    const size_t max_rows    = left_count > right_count ? left_count : right_count;
+    const Help_Entry *left_col  = (help_overlay_page == 0) ? p1_left  : p2_left;
+    const size_t      left_cnt  = (help_overlay_page == 0) ? (sizeof(p1_left)  / sizeof(p1_left[0]))  : (sizeof(p2_left)  / sizeof(p2_left[0]));
+    const Help_Entry *right_col = (help_overlay_page == 0) ? p1_right : p2_right;
+    const size_t      right_cnt = (help_overlay_page == 0) ? (sizeof(p1_right) / sizeof(p1_right[0])) : (sizeof(p2_right) / sizeof(p2_right[0]));
+    const size_t      max_rows  = left_cnt > right_cnt ? left_cnt : right_cnt;
+
+    const char *page_title = (help_overlay_page == 0)
+        ? "DED - AJUDA (1/2): EDIÇÃO, BUSCA & LEITURA"
+        : "DED - AJUDA (2/2): EFEITOS, ORTOGRAFIA & HACKER TYPER";
+    const char *close_hint = "[F1 ou Esc: fechar]";
+    const char *footer     = "[Left / Right ou Tab] Mudar página   [1 / 2] Ir para página   [F1 / Esc] Fechar";
 
     // Measure exact glyph widths so columns never overlap or clip at any resolution
     float left_key_w = 0.0f, left_desc_w = 0.0f;
-    for (size_t i = 0; i < left_count; ++i) {
-        if (left_col[i].key) {
+    for (size_t i = 0; i < left_cnt; ++i) {
+        if (left_col[i].key && left_col[i].key[0] != '\0') {
             float kw = measure_cstr_width(atlas_ptr, left_col[i].key);
             float dw = measure_cstr_width(atlas_ptr, left_col[i].desc);
             if (kw > left_key_w) left_key_w = kw;
@@ -596,8 +632,8 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     }
 
     float right_key_w = 0.0f, right_desc_w = 0.0f;
-    for (size_t i = 0; i < right_count; ++i) {
-        if (right_col[i].key) {
+    for (size_t i = 0; i < right_cnt; ++i) {
+        if (right_col[i].key && right_col[i].key[0] != '\0') {
             float kw = measure_cstr_width(atlas_ptr, right_col[i].key);
             float dw = measure_cstr_width(atlas_ptr, right_col[i].desc);
             if (kw > right_key_w) right_key_w = kw;
@@ -605,19 +641,23 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         }
     }
 
-    const float pad_x     = 72.0f;
-    const float key_gap   = 56.0f;
-    const float col_gap   = 112.0f;
-    const float row_step  = 80.0f;
-    const float header_h  = 140.0f;
-    const float pad_bot   = 72.0f;
+    const float pad_x    = 72.0f;
+    const float key_gap  = 56.0f;
+    const float col_gap  = 112.0f;
+    const float row_step = 78.0f;
+    const float header_h = 140.0f;
+    const float footer_h = 112.0f;
 
     const float left_col_w  = left_key_w + key_gap + left_desc_w;
     const float right_col_w = right_key_w + key_gap + right_desc_w;
-    const float card_w      = pad_x + left_col_w + col_gap + right_col_w + pad_x;
-    const float card_h      = header_h + (float)max_rows * row_step + pad_bot;
+    float card_w = pad_x + left_col_w + col_gap + right_col_w + pad_x;
+    float header_min_w = pad_x * 2.0f + measure_cstr_width(atlas_ptr, page_title) + 80.0f + measure_cstr_width(atlas_ptr, close_hint);
+    float footer_min_w = pad_x * 2.0f + measure_cstr_width(atlas_ptr, footer);
+    if (header_min_w > card_w) card_w = header_min_w;
+    if (footer_min_w > card_w) card_w = footer_min_w;
+    const float card_h = header_h + (float)max_rows * row_step + footer_h;
 
-    Vec2f saved_pos = sr_ptr->camera_pos;
+    Vec2f saved_pos   = sr_ptr->camera_pos;
     Vec2f saved_shake = sr_ptr->camera_shake;
     float saved_scale = sr_ptr->camera_scale;
 
@@ -625,10 +665,10 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     float scale_y = ((float)h * 0.90f) / card_h;
     float scale = scale_x < scale_y ? scale_x : scale_y;
     if (scale < 0.08f) scale = 0.08f;
-    if (scale > 0.60f) scale = 0.60f;
+    if (scale > 0.58f) scale = 0.58f;
 
-    sr_ptr->resolution = vec2f((float)w, (float)h);
-    sr_ptr->camera_pos = vec2f(0.0f, 0.0f);
+    sr_ptr->resolution   = vec2f((float)w, (float)h);
+    sr_ptr->camera_pos   = vec2f(0.0f, 0.0f);
     sr_ptr->camera_shake = vec2fs(0.0f);
     sr_ptr->camera_scale = scale;
 
@@ -641,21 +681,20 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     float divider_x = left_x + left_col_w + col_gap * 0.5f;
     float right_x   = left_x + left_col_w + col_gap;
 
-    // Dim full screen backdrop + centered card + gold header accent
+    // Backdrop, card, header accent, column divider, footer divider
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
     simple_renderer_solid_rect(sr_ptr, vec2f(-w / scale, -h / scale), vec2f(2.0f * w / scale, 2.0f * h / scale), hex_to_vec4f(0x08090DCC));
     simple_renderer_solid_rect(sr_ptr, vec2f(left, bottom), vec2f(card_w, card_h), hex_to_vec4f(0x13151CF5));
     simple_renderer_solid_rect(sr_ptr, vec2f(left, top - 8.0f), vec2f(card_w, 8.0f), hex_to_vec4f(0xFFDD33FF));
     simple_renderer_solid_rect(sr_ptr, vec2f(left_x, top - header_h + 16.0f), vec2f(card_w - 2.0f * pad_x, 3.0f), hex_to_vec4f(0x2A2F3DFF));
-    simple_renderer_solid_rect(sr_ptr, vec2f(divider_x, bottom + pad_bot), vec2f(3.0f, card_h - header_h - pad_bot), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(divider_x, bottom + footer_h), vec2f(3.0f, card_h - header_h - footer_h), hex_to_vec4f(0x2A2F3DFF));
+    simple_renderer_solid_rect(sr_ptr, vec2f(left_x, bottom + footer_h - 14.0f), vec2f(card_w - 2.0f * pad_x, 3.0f), hex_to_vec4f(0x2A2F3DFF));
     simple_renderer_flush(sr_ptr);
 
     simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
-    const char *title = "DED - ATALHOS RÁPIDOS";
     Vec2f tpos = vec2f(left_x, top - 94.0f);
-    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, title, strlen(title), &tpos, hex_to_vec4f(0xFFDD33FF));
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, page_title, strlen(page_title), &tpos, hex_to_vec4f(0xFFDD33FF));
 
-    const char *close_hint = "[F1 ou Esc para fechar]";
     float hint_w = measure_cstr_width(atlas_ptr, close_hint);
     Vec2f hpos = vec2f(right - pad_x - hint_w, top - 94.0f);
     free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, close_hint, strlen(close_hint), &hpos, hex_to_vec4f(0x8892A8FF));
@@ -663,12 +702,12 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     const float start_y = top - header_h - 46.0f;
 
     // Render left column
-    for (size_t i = 0; i < left_count; ++i) {
+    for (size_t i = 0; i < left_cnt; ++i) {
         float y = start_y - (float)i * row_step;
         if (left_col[i].key == NULL) {
             Vec2f p = vec2f(left_x, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].desc, strlen(left_col[i].desc), &p, hex_to_vec4f(0x73C936FF));
-        } else {
+        } else if (left_col[i].key[0] != '\0') {
             Vec2f pk = vec2f(left_x, y);
             Vec2f pd = vec2f(left_x + left_key_w + key_gap, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, left_col[i].key, strlen(left_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
@@ -677,12 +716,12 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
     }
 
     // Render right column
-    for (size_t i = 0; i < right_count; ++i) {
+    for (size_t i = 0; i < right_cnt; ++i) {
         float y = start_y - (float)i * row_step;
         if (right_col[i].key == NULL) {
             Vec2f p = vec2f(right_x, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].desc, strlen(right_col[i].desc), &p, hex_to_vec4f(0x96A6C8FF));
-        } else {
+        } else if (right_col[i].key[0] != '\0') {
             Vec2f pk = vec2f(right_x, y);
             Vec2f pd = vec2f(right_x + right_key_w + key_gap, y);
             free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, right_col[i].key, strlen(right_col[i].key), &pk, hex_to_vec4f(0xFFDD33FF));
@@ -690,9 +729,12 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         }
     }
 
+    // Footer navigation hint
+    Vec2f fpos = vec2f(left_x, bottom + 34.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, footer, strlen(footer), &fpos, hex_to_vec4f(0x8892A8FF));
     simple_renderer_flush(sr_ptr);
 
-    sr_ptr->camera_pos = saved_pos;
+    sr_ptr->camera_pos   = saved_pos;
     sr_ptr->camera_shake = saved_shake;
     sr_ptr->camera_scale = saved_scale;
 }
@@ -1297,8 +1339,17 @@ int main(int argc, char **argv)
                     break;
                 }
                 if (show_help_overlay) {
-                    if (event.key.keysym.sym == SDLK_ESCAPE) {
+                    SDL_Keycode sym = event.key.keysym.sym;
+                    if (sym == SDLK_ESCAPE) {
                         show_help_overlay = false;
+                    } else if (sym == SDLK_RIGHT || sym == SDLK_PAGEDOWN || sym == SDLK_TAB) {
+                        help_overlay_page = (help_overlay_page + 1) % HELP_OVERLAY_PAGES;
+                    } else if (sym == SDLK_LEFT || sym == SDLK_PAGEUP) {
+                        help_overlay_page = (help_overlay_page + HELP_OVERLAY_PAGES - 1) % HELP_OVERLAY_PAGES;
+                    } else if (sym == SDLK_1) {
+                        help_overlay_page = 0;
+                    } else if (sym == SDLK_2) {
+                        help_overlay_page = 1;
                     }
                     break;
                 }
