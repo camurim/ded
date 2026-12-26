@@ -25,7 +25,8 @@ SRC := src/main.c \
        src/lexer.c \
        src/language.c \
        src/effects.c \
-       src/hacker_typer.c
+       src/hacker_typer.c \
+       src/audio.c
 
 TARGET := ded
 

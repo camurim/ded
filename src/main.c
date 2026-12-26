@@ -25,6 +25,7 @@
 #include "./language.h"
 #include "./effects.h"
 #include "./hacker_typer.h"
+#include "./audio.h"
 #include "./app_icon.h"
 #include "./sv.h"
 
@@ -59,6 +60,7 @@ static Editor editor = {0};
 static File_Browser fb = {0};
 static Effects_System fx = {0};
 static Hacker_Typer ht = {0};
+static Typewriter_Audio audio = {0};
 
 typedef enum {
     PROMPT_HACKER_PATH = 0,
@@ -86,6 +88,7 @@ static void print_usage(const char *program)
     printf("      --list-langs         List all supported languages and extensions\n");
     printf("      --fx <list>          Enable effects (all, none, glitch, crt, pulse, decrypt)\n");
     printf("      --fx-intensity <v>   Set effect intensity (0.25 to 2.0, default 1.0)\n");
+    printf("      --sound / --no-sound Enable or disable typewriter sound (default: off)\n");
     printf("      --hacker-file <path> Start in Hacker Typer mode using a single file\n");
     printf("      --hacker-dir <path>  Start in Hacker Typer mode scanning a project directory\n");
     printf("      --hacker <path>      Start in Hacker Typer mode (auto-detects file or dir)\n");
@@ -98,6 +101,7 @@ static void print_usage(const char *program)
     printf("  F5: Reload shaders | F6: Cycle language\n");
     printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | F10: Decrypt\n");
     printf("  F11/F12: Decrease/Increase effect intensity\n");
+    printf("  Ctrl+M: Toggle mechanical typewriter sound\n");
     printf("Hacker Typer shortcuts:\n");
     printf("  Any printable key / Enter: Reveal next chunk | Backspace: Undo 1 char\n");
     printf("  Tab / Ctrl+N: Next file | Ctrl+P: Prev file | Ctrl+[/]: Chunk size -/+\n");
@@ -128,15 +132,16 @@ static void update_window_title(SDL_Window *window, const Editor *ed, const Effe
         : NULL;
 
     const char *dirty_mark = ed->dirty ? "*" : "";
+    const char *sfx_mark = audio_is_enabled(&audio) ? " | SFX" : "";
     if (hacker && hacker->active) {
         size_t idx = hacker->queue.count > 0 ? (hacker->current_file_index + 1) : 0;
-        snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s",
+        snprintf(title, sizeof(title), "ded [HACKER %zu/%zu x%zu] %s [%s] | %s%s",
                  idx, hacker->queue.count, hacker->chunk_size,
-                 path ? path : "(empty)", lang_name, fx_buf);
+                 path ? path : "(empty)", lang_name, fx_buf, sfx_mark);
     } else if (path) {
-        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s", path, dirty_mark, lang_name, fx_buf);
+        snprintf(title, sizeof(title), "ded - %s%s [%s] | %s%s", path, dirty_mark, lang_name, fx_buf, sfx_mark);
     } else {
-        snprintf(title, sizeof(title), "ded%s [%s] | %s", dirty_mark, lang_name, fx_buf);
+        snprintf(title, sizeof(title), "ded%s [%s] | %s%s", dirty_mark, lang_name, fx_buf, sfx_mark);
     }
     SDL_SetWindowTitle(window, title);
 }
@@ -202,8 +207,10 @@ static void ht_feed_keystroke(SDL_Window *window, Uint32 now)
     Vec2f cpos = editor_cursor_world_pos(&editor, &atlas);
     if (has_newline) {
         fx_on_newline(&fx, cpos, now);
+        audio_play(&audio, AUDIO_SOUND_RETURN);
     } else {
         fx_on_keystroke(&fx, cpos, hex_to_vec4f(0x73C936FF), now);
+        audio_play(&audio, AUDIO_SOUND_KEY);
     }
 }
 
@@ -535,6 +542,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "F9",              "Pulso do cursor & partículas" },
         { "F10",             "Transição Decrypt / Scramble" },
         { "F11 / F12",       "Intensidade dos efeitos (- / +)" },
+        { "Ctrl+M",          "Som de máquina de escrever" },
         { NULL, "HACKER TYPER" },
         { "F4",              "Alternar (no F3: item selecionado)" },
         { "Shift+F4",        "Digitar caminho (no F3: pasta atual)" },
@@ -671,6 +679,7 @@ int main(int argc, char **argv)
     const char *hacker_auto_arg = NULL;
     int hacker_chunk_arg = -1;
     float fx_intensity_arg = -1.0f;
+    bool sound_enabled_arg = false;
 
     fx_init(&fx);
     ht_init(&ht);
@@ -706,6 +715,10 @@ int main(int argc, char **argv)
             fx_intensity_arg = (float)atof(argv[++i]);
         } else if (strncmp(argv[i], "--fx-intensity=", 15) == 0) {
             fx_intensity_arg = (float)atof(argv[i] + 15);
+        } else if (strcmp(argv[i], "--sound") == 0) {
+            sound_enabled_arg = true;
+        } else if (strcmp(argv[i], "--no-sound") == 0) {
+            sound_enabled_arg = false;
         } else if (strcmp(argv[i], "--hacker-file") == 0) {
             if (i + 1 >= argc) {
                 fprintf(stderr, "ERROR: --hacker-file requires a file path\n");
@@ -860,6 +873,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "ERROR: Could not initialize SDL: %s\n", SDL_GetError());
         return 1;
     }
+
+    audio_init(&audio);
+    audio_set_enabled(&audio, sound_enabled_arg);
+    audio_set_volume(&audio, fx.intensity * 0.50f);
 
     SDL_Window *window =
         SDL_CreateWindow("ded",
@@ -1183,12 +1200,25 @@ int main(int argc, char **argv)
 
                     case SDLK_F11: {
                         fx_adjust_intensity(&fx, -0.25f);
+                        audio_set_volume(&audio, fx.intensity * 0.50f);
                         update_window_title(window, &editor, &fx, &ht);
                     } break;
 
                     case SDLK_F12: {
                         fx_adjust_intensity(&fx, 0.25f);
+                        audio_set_volume(&audio, fx.intensity * 0.50f);
                         update_window_title(window, &editor, &fx, &ht);
+                    } break;
+
+                    case SDLK_m: {
+                        if (event.key.keysym.mod & KMOD_CTRL) {
+                            audio_toggle(&audio);
+                            if (audio_is_enabled(&audio)) {
+                                audio_play(&audio, AUDIO_SOUND_KEY);
+                            }
+                            printf("Typewriter sound: %s\n", audio_is_enabled(&audio) ? "ON" : "OFF");
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
                     } break;
 
                     case SDLK_TAB: {
@@ -1289,6 +1319,17 @@ int main(int argc, char **argv)
                         }
                     } break;
 
+                    case SDLK_m: {
+                        if (ctrl) {
+                            audio_toggle(&audio);
+                            if (audio_is_enabled(&audio)) {
+                                audio_play(&audio, AUDIO_SOUND_KEY);
+                            }
+                            printf("Typewriter sound: %s\n", audio_is_enabled(&audio) ? "ON" : "OFF");
+                            update_window_title(window, &editor, &fx, &ht);
+                        }
+                    } break;
+
                     case SDLK_F4: {
                         if (shift) {
                             path_prompt_open(PROMPT_HACKER_PATH);
@@ -1340,6 +1381,7 @@ int main(int argc, char **argv)
                         } else {
                             editor_backspace(&editor);
                         }
+                        audio_play(&audio, AUDIO_SOUND_SPACE);
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
@@ -1399,12 +1441,14 @@ int main(int argc, char **argv)
 
                     case SDLK_F11: {
                         fx_adjust_intensity(&fx, -0.25f);
+                        audio_set_volume(&audio, fx.intensity * 0.50f);
                         update_window_title(window, &editor, &fx, &ht);
                     }
                     break;
 
                     case SDLK_F12: {
                         fx_adjust_intensity(&fx, 0.25f);
+                        audio_set_volume(&audio, fx.intensity * 0.50f);
                         update_window_title(window, &editor, &fx, &ht);
                     }
                     break;
@@ -1418,6 +1462,7 @@ int main(int argc, char **argv)
                             Uint32 now = SDL_GetTicks();
                             editor.last_stroke = now;
                             fx_on_newline(&fx, editor_cursor_world_pos(&editor, &atlas), now);
+                            audio_play(&audio, AUDIO_SOUND_RETURN);
                         }
                     }
                     break;
@@ -1429,6 +1474,7 @@ int main(int argc, char **argv)
                         } else {
                             editor_delete(&editor);
                         }
+                        audio_play(&audio, AUDIO_SOUND_SPACE);
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
@@ -1463,6 +1509,7 @@ int main(int argc, char **argv)
                         } else {
                             editor_insert_indent(&editor);
                         }
+                        audio_play(&audio, AUDIO_SOUND_SPACE);
                         editor.last_stroke = SDL_GetTicks();
                     }
                     break;
@@ -1629,6 +1676,11 @@ int main(int argc, char **argv)
                         editor.last_stroke = now;
                         fx_on_keystroke(&fx, editor_cursor_world_pos(&editor, &atlas),
                                         hex_to_vec4f(0xFFDD33FF), now);
+                        if (text_len == 1 && text[0] == ' ') {
+                            audio_play(&audio, AUDIO_SOUND_SPACE);
+                        } else {
+                            audio_play(&audio, AUDIO_SOUND_KEY);
+                        }
                     }
                 }
             }
@@ -1684,6 +1736,7 @@ int main(int argc, char **argv)
         }
     }
 
+    audio_shutdown(&audio);
     free(path_prompt.input.items);
     free(path_prompt.error.items);
     ht_free(&ht);

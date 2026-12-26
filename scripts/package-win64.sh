@@ -226,6 +226,7 @@ SRC=(
     src/language.c
     src/effects.c
     src/hacker_typer.c
+    src/audio.c
 )
 
 # shellcheck disable=SC2046
