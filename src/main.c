@@ -547,6 +547,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "Ctrl+Z / Ctrl+Y", "Desfazer / Refazer" },
         { "Ctrl+X / C / V",  "Recortar / Copiar / Colar" },
         { "Ctrl+A / Ctrl+F", "Selecionar tudo / Buscar" },
+        { "Ctrl+H",          "Buscar e substituir (Find/Replace)" },
         { "Ctrl+Bksp / Del", "Apagar palavra esq. / dir." },
         { "Tab / Shift+Tab", "Indentar / Desindentar" },
         { "Home / PgUp/Dn",  "Home inteligente / Paginar" },
@@ -828,6 +829,130 @@ static void spell_popup_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple
     Vec2f fp = vec2f(left + pad_x, bottom + 36.0f);
     free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, footer, strlen(footer), &fp, hex_to_vec4f(0x96A6C8FF));
     simple_renderer_flush(sr_ptr);
+
+    sr_ptr->camera_pos = saved_pos;
+    sr_ptr->camera_shake = saved_shake;
+    sr_ptr->camera_scale = saved_scale;
+}
+
+static void find_on_query_changed(Editor *ed)
+{
+    if (ed->search.count == 0) {
+        ed->selection = false;
+        editor_search_update_stats(ed);
+        return;
+    }
+
+    // Stay on current match if it still matches the updated query
+    size_t anchor = ed->cursor;
+    if (editor_has_selection(ed)) {
+        size_t dummy = 0;
+        editor_selection_range(ed, &anchor, &dummy);
+    }
+    if (editor_search_matches_at(ed, anchor)) {
+        ed->select_begin = anchor;
+        ed->cursor = anchor + ed->search.count;
+        ed->selection = true;
+        ed->scroll_y = 0.0f;
+        editor_search_update_stats(ed);
+    } else {
+        editor_find_next(ed, true);
+    }
+}
+
+static void find_replace_render(const Editor *ed, int w, int h, Free_Glyph_Atlas *atlas_ptr, Simple_Renderer *sr_ptr)
+{
+    if (!ed->searching || w <= 0 || h <= 0) return;
+
+    Vec2f saved_pos = sr_ptr->camera_pos;
+    Vec2f saved_shake = sr_ptr->camera_shake;
+    float saved_scale = sr_ptr->camera_scale;
+
+    sr_ptr->resolution = vec2f((float)w, (float)h);
+    sr_ptr->camera_pos = vec2f((float)w, -(float)h);
+    sr_ptr->camera_shake = vec2fs(0.0f);
+    sr_ptr->camera_scale = 0.5f;
+
+    bool show_repl = ed->search_replace_mode;
+    float bar_h  = show_repl ? 212.0f : 136.0f;
+    float bar_y  = -2.0f * (float)h;
+    float full_w = 2.0f * (float)w;
+
+    float find_y = show_repl ? (bar_y + 132.0f) : (bar_y + 58.0f);
+    float repl_y = bar_y + 56.0f;
+
+    // Background panel, active-row highlight, and accent top border
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y), vec2f(full_w, bar_h), hex_to_vec4f(0x101218F2));
+    simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, bar_y + bar_h - 4.0f), vec2f(full_w, 4.0f), hex_to_vec4f(0xFFDD33FF));
+    if (show_repl) {
+        float active_row_y = ed->search_focus_replace ? (repl_y - 10.0f) : (find_y - 10.0f);
+        simple_renderer_solid_rect(sr_ptr, vec2f(0.0f, active_row_y), vec2f(full_w, 72.0f), hex_to_vec4f(0x1E222EFF));
+    }
+    simple_renderer_flush(sr_ptr);
+
+    simple_renderer_set_shader(sr_ptr, SHADER_FOR_TEXT);
+
+    // Row 1: FIND
+    const char *find_lbl = "FIND > ";
+    Vec2f fpos = vec2f(28.0f, find_y);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, find_lbl, strlen(find_lbl), &fpos,
+                                       ed->search_focus_replace ? hex_to_vec4f(0x8892A8FF) : hex_to_vec4f(0xFFDD33FF));
+    if (ed->search.count > 0) {
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, ed->search.items, ed->search.count, &fpos, hex_to_vec4f(0xE4E4EFFF));
+    } else {
+        const char *fhint = "type text to find...";
+        Vec2f hp = fpos;
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, fhint, strlen(fhint), &hp, hex_to_vec4f(0x666C7DFF));
+    }
+
+    // Match counter + case badge on the right side of Row 1
+    char status[64];
+    if (ed->search.count > 0) {
+        snprintf(status, sizeof(status), "%zu/%zu  [%s]",
+                 ed->search_current_match, ed->search_matches_count,
+                 ed->search_case_sensitive ? "Aa" : "aa");
+    } else {
+        snprintf(status, sizeof(status), "[%s]", ed->search_case_sensitive ? "Aa" : "aa");
+    }
+    float st_w = measure_cstr_width(atlas_ptr, status);
+    Vec2f st_pos = vec2f(full_w - st_w - 32.0f, find_y);
+    Vec4f st_col = (ed->search.count > 0 && ed->search_matches_count == 0)
+        ? hex_to_vec4f(0xFF6B6BFF)
+        : hex_to_vec4f(0x73C936FF);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, status, strlen(status), &st_pos, st_col);
+
+    // Row 2: REPLACE (when in Find & Replace mode)
+    Vec2f rpos = vec2f(28.0f, repl_y);
+    if (show_repl) {
+        const char *repl_lbl = "REPL > ";
+        free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, repl_lbl, strlen(repl_lbl), &rpos,
+                                           ed->search_focus_replace ? hex_to_vec4f(0xFFDD33FF) : hex_to_vec4f(0x8892A8FF));
+        if (ed->replace.count > 0) {
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, ed->replace.items, ed->replace.count, &rpos, hex_to_vec4f(0xE4E4EFFF));
+        } else {
+            const char *rhint = "replacement text...";
+            Vec2f hp = rpos;
+            free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, rhint, strlen(rhint), &hp, hex_to_vec4f(0x666C7DFF));
+        }
+    }
+
+    // Bottom hint bar (compact)
+    const char *hint = show_repl
+        ? "[Enter] Replace/Next  [Ctrl+Enter / Alt+A] Replace All  [Tab] Field  [Alt+C] Case  [Esc] Close"
+        : "[Enter / Shift+Enter] Next / Prev  [Tab / Ctrl+H] Replace  [Alt+C] Case  [Esc] Close";
+    Vec2f hint_pos = vec2f(28.0f, bar_y + 10.0f);
+    free_glyph_atlas_render_line_sized(atlas_ptr, sr_ptr, hint, strlen(hint), &hint_pos, hex_to_vec4f(0x788298FF));
+    simple_renderer_flush(sr_ptr);
+
+    // Blinking caret on active field
+    if ((SDL_GetTicks() / 500) % 2 == 0) {
+        Vec2f caret = (show_repl && ed->search_focus_replace) ? rpos : fpos;
+        float caret_y = (show_repl && ed->search_focus_replace) ? (repl_y - 6.0f) : (find_y - 6.0f);
+        simple_renderer_set_shader(sr_ptr, SHADER_FOR_COLOR);
+        simple_renderer_solid_rect(sr_ptr, vec2f(caret.x + 2.0f, caret_y), vec2f(6.0f, 58.0f), hex_to_vec4f(0xFFDD33FF));
+        simple_renderer_flush(sr_ptr);
+    }
 
     sr_ptr->camera_pos = saved_pos;
     sr_ptr->camera_shake = saved_shake;
@@ -1491,6 +1616,101 @@ int main(int argc, char **argv)
                     default:
                         break;
                     }
+                } else if (editor.searching) {
+                    const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
+                    const bool ctrl  = (mod & KMOD_CTRL) != 0;
+                    const bool shift = (mod & KMOD_SHIFT) != 0;
+                    const bool alt   = (mod & KMOD_ALT) != 0;
+                    String_Builder *active_field = (editor.search_replace_mode && editor.search_focus_replace)
+                        ? &editor.replace
+                        : &editor.search;
+                    bool editing_find = (active_field == &editor.search);
+
+                    switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: {
+                        editor_stop_search(&editor);
+                    } break;
+
+                    case SDLK_TAB: {
+                        if (!editor.search_replace_mode) {
+                            editor.search_replace_mode = true;
+                            editor.search_focus_replace = true;
+                        } else {
+                            editor.search_focus_replace = !editor.search_focus_replace;
+                        }
+                    } break;
+
+                    case SDLK_f: {
+                        if (ctrl) {
+                            editor.search_focus_replace = false;
+                        }
+                    } break;
+
+                    case SDLK_h: {
+                        if (ctrl) {
+                            editor.search_replace_mode = true;
+                            editor.search_focus_replace = true;
+                        }
+                    } break;
+
+                    case SDLK_c: {
+                        if (alt) {
+                            editor.search_case_sensitive = !editor.search_case_sensitive;
+                            find_on_query_changed(&editor);
+                        }
+                    } break;
+
+                    case SDLK_a: {
+                        if (alt && editor.search_replace_mode) {
+                            size_t replaced = editor_replace_all(&editor);
+                            printf("Replaced %zu occurrence(s)\n", replaced);
+                        }
+                    } break;
+
+                    case SDLK_RETURN: {
+                        if (ctrl && editor.search_replace_mode) {
+                            size_t replaced = editor_replace_all(&editor);
+                            printf("Replaced %zu occurrence(s)\n", replaced);
+                        } else if (editor.search_replace_mode && editor.search_focus_replace) {
+                            editor_replace_current(&editor);
+                        } else {
+                            editor_find_next(&editor, !shift);
+                        }
+                    } break;
+
+                    case SDLK_BACKSPACE: {
+                        if (ctrl) {
+                            active_field->count = 0;
+                        } else if (active_field->count > 0) {
+                            active_field->count = utf8_prev_offset(active_field->items, active_field->count);
+                        }
+                        if (editing_find) find_on_query_changed(&editor);
+                    } break;
+
+                    case SDLK_u: {
+                        if (ctrl) {
+                            active_field->count = 0;
+                            if (editing_find) find_on_query_changed(&editor);
+                        }
+                    } break;
+
+                    case SDLK_v: {
+                        if (ctrl) {
+                            char *clip = SDL_GetClipboardText();
+                            if (clip) {
+                                for (size_t i = 0; clip[i] != '\0'; ++i) {
+                                    if (clip[i] == '\n' || clip[i] == '\r') break;
+                                    da_append(active_field, clip[i]);
+                                }
+                                SDL_free(clip);
+                                if (editing_find) find_on_query_changed(&editor);
+                            }
+                        }
+                    } break;
+
+                    default:
+                        break;
+                    }
                 } else {
                     const SDL_Keymod mod = (SDL_Keymod)event.key.keysym.mod;
                     const bool ctrl  = (mod & KMOD_CTRL) != 0;
@@ -1733,7 +1953,15 @@ int main(int argc, char **argv)
                     case SDLK_f: {
                         if (ctrl) {
                             editor.scroll_y = 0.0f;
-                            editor_start_search(&editor);
+                            editor_open_find(&editor, false);
+                        }
+                    }
+                    break;
+
+                    case SDLK_h: {
+                        if (ctrl) {
+                            editor.scroll_y = 0.0f;
+                            editor_open_find(&editor, true);
                         }
                     }
                     break;
@@ -1917,6 +2145,18 @@ int main(int argc, char **argv)
                 } else if (ht.active) {
                     // Any printable key reveals the next chunk of real source code
                     ht_feed_keystroke(window, SDL_GetTicks());
+                } else if (editor.searching) {
+                    const char *text = event.text.text;
+                    size_t text_len = strlen(text);
+                    if (text_len > 0) {
+                        String_Builder *active_field = (editor.search_replace_mode && editor.search_focus_replace)
+                            ? &editor.replace
+                            : &editor.search;
+                        sb_append_buf(active_field, text, text_len);
+                        if (active_field == &editor.search) {
+                            find_on_query_changed(&editor);
+                        }
+                    }
                 } else {
                     const char *text = event.text.text;
                     size_t text_len = strlen(text);
@@ -1982,6 +2222,9 @@ int main(int argc, char **argv)
 
         if (path_prompt.active) {
             path_prompt_render(&path_prompt, w, h, &atlas, &sr);
+        }
+        if (editor.searching) {
+            find_replace_render(&editor, w, h, &atlas, &sr);
         }
         if (spell_popup.active) {
             spell_popup_render(w, h, &atlas, &sr);

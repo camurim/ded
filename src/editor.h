@@ -70,7 +70,13 @@ typedef struct {
     bool lang_override;
 
     bool searching;
+    bool search_replace_mode;
+    bool search_focus_replace;
+    bool search_case_sensitive;
     String_Builder search;
+    String_Builder replace;
+    size_t search_matches_count;
+    size_t search_current_match;
 
     bool selection;
     size_t select_begin;
@@ -148,7 +154,12 @@ void editor_clipboard_copy(Editor *e);
 void editor_clipboard_paste(Editor *e);
 void editor_clipboard_cut(Editor *e);
 void editor_start_search(Editor *e);
+void editor_open_find(Editor *e, bool with_replace);
 void editor_stop_search(Editor *e);
-bool editor_search_matches_at(Editor *e, size_t pos);
+bool editor_search_matches_at(const Editor *e, size_t pos);
+void editor_search_update_stats(Editor *e);
+bool editor_find_next(Editor *e, bool forward);
+bool editor_replace_current(Editor *e);
+size_t editor_replace_all(Editor *e);
 
 #endif // EDITOR_H_

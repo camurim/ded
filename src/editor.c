@@ -1150,15 +1150,46 @@ void editor_render(SDL_Window *window, Free_Glyph_Atlas *atlas, Simple_Renderer 
         simple_renderer_flush(sr);
     }
 
-    // Render search
+    // Render search matches (all visible matches with viewport culling)
     {
-        if (editor->searching) {
+        if (editor->searching && editor->search.count > 0) {
             simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
-            Vec4f selection_color = vec4f(.10, .10, .25, 1);
-            Vec2f p1 = cursor_pos;
-            Vec2f p2 = p1;
-            free_glyph_atlas_measure_line_sized(editor->atlas, editor->search.items, editor->search.count, &p2);
-            simple_renderer_solid_rect(sr, p1, vec2f(p2.x - p1.x, FREE_GLYPH_FONT_SIZE), selection_color);
+            Vec4f match_color  = hex_to_vec4f(0x5A4818CC);
+            Vec4f active_color = hex_to_vec4f(0x9E7818EE);
+
+            size_t active_b = 0, active_e = 0;
+            bool has_active = editor_has_selection(editor);
+            if (has_active) editor_selection_range(editor, &active_b, &active_e);
+
+            for (size_t row = 0; row < editor->visual_lines.count; ++row) {
+                float row_y = -((float)row + CURSOR_OFFSET) * FREE_GLYPH_FONT_SIZE;
+                if (row_y > view_max_y) continue;
+                if (row_y < view_min_y) break;
+
+                Line vl = editor->visual_lines.items[row];
+                size_t pos = vl.begin;
+                while (pos < vl.end && pos + editor->search.count <= editor->data.count) {
+                    if (editor_search_matches_at(editor, pos)) {
+                        size_t m_end = pos + editor->search.count;
+                        size_t draw_end = m_end <= vl.end ? m_end : vl.end;
+
+                        Vec2f p1 = vec2f(0.0f, row_y);
+                        free_glyph_atlas_measure_line_sized(
+                            atlas, editor->data.items + vl.begin, pos - vl.begin, &p1);
+                        Vec2f p2 = p1;
+                        free_glyph_atlas_measure_line_sized(
+                            atlas, editor->data.items + pos, draw_end - pos, &p2);
+
+                        bool is_active = has_active && pos == active_b && m_end == active_e;
+                        simple_renderer_solid_rect(
+                            sr, p1, vec2f(p2.x - p1.x, FREE_GLYPH_FONT_SIZE),
+                            is_active ? active_color : match_color);
+                        pos = m_end;
+                    } else {
+                        pos = utf8_next_offset(editor->data.items, vl.end, pos);
+                    }
+                }
+            }
             simple_renderer_flush(sr);
         }
     }
@@ -1345,40 +1376,219 @@ void editor_clipboard_paste(Editor *e)
     SDL_free(text);
 }
 
-void editor_start_search(Editor *e)
+static uint32_t search_fold_cp(uint32_t cp, bool case_sensitive)
 {
-    if (e->searching) {
-        for (size_t pos = e->cursor + 1; pos < e->data.count; ++pos) {
+    if (case_sensitive) return cp;
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    if (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) return cp + 32;
+    return cp;
+}
+
+bool editor_search_matches_at(const Editor *e, size_t pos)
+{
+    if (e->search.count == 0 || pos > e->data.count) return false;
+    if (e->data.count - pos < e->search.count) return false;
+
+    if (e->search_case_sensitive) {
+        return memcmp(e->data.items + pos, e->search.items, e->search.count) == 0;
+    }
+
+    size_t si = 0;
+    size_t di = pos;
+    while (si < e->search.count && di < e->data.count) {
+        uint32_t sc = 0, dc = 0;
+        size_t ss = utf8_decode(e->search.items + si, e->search.count - si, &sc);
+        size_t ds = utf8_decode(e->data.items + di, e->data.count - di, &dc);
+        if (ss == 0 || ds == 0) return false;
+        if (search_fold_cp(sc, false) != search_fold_cp(dc, false)) return false;
+        si += ss;
+        di += ds;
+    }
+    return si == e->search.count;
+}
+
+void editor_search_update_stats(Editor *e)
+{
+    e->search_matches_count = 0;
+    e->search_current_match = 0;
+    if (e->search.count == 0 || e->data.count < e->search.count) return;
+
+    size_t active_b = e->cursor;
+    if (editor_has_selection(e)) {
+        size_t active_e = 0;
+        editor_selection_range(e, &active_b, &active_e);
+    }
+
+    size_t pos = 0;
+    while (pos + e->search.count <= e->data.count) {
+        if (editor_search_matches_at(e, pos)) {
+            e->search_matches_count += 1;
+            if (pos == active_b && e->search_current_match == 0) {
+                e->search_current_match = e->search_matches_count;
+            }
+            pos += e->search.count;
+        } else {
+            pos = utf8_next_offset(e->data.items, e->data.count, pos);
+        }
+    }
+}
+
+bool editor_find_next(Editor *e, bool forward)
+{
+    if (e->search.count == 0 || e->data.count < e->search.count) {
+        editor_search_update_stats(e);
+        return false;
+    }
+
+    size_t sel_b = e->cursor, sel_e = e->cursor;
+    if (editor_has_selection(e)) {
+        editor_selection_range(e, &sel_b, &sel_e);
+    }
+
+    size_t found = (size_t)-1;
+
+    if (forward) {
+        size_t start = (editor_has_selection(e) && editor_search_matches_at(e, sel_b))
+            ? sel_e
+            : e->cursor;
+        for (size_t pos = start; pos + e->search.count <= e->data.count; ) {
             if (editor_search_matches_at(e, pos)) {
-                e->cursor = pos;
+                found = pos;
                 break;
+            }
+            pos = utf8_next_offset(e->data.items, e->data.count, pos);
+        }
+        if (found == (size_t)-1) {
+            // Wrap around from start of file
+            for (size_t pos = 0; pos < start && pos + e->search.count <= e->data.count; ) {
+                if (editor_search_matches_at(e, pos)) {
+                    found = pos;
+                    break;
+                }
+                pos = utf8_next_offset(e->data.items, e->data.count, pos);
             }
         }
     } else {
-        e->searching = true;
-        if (e->selection) {
-            e->selection = false;
-            // TODO: put the selection into the search automatically
-        } else {
-            e->search.count = 0;
+        size_t limit = sel_b;
+        size_t last_before = (size_t)-1;
+        size_t last_overall = (size_t)-1;
+        for (size_t pos = 0; pos + e->search.count <= e->data.count; ) {
+            if (editor_search_matches_at(e, pos)) {
+                if (pos < limit) last_before = pos;
+                last_overall = pos;
+                pos += e->search.count;
+            } else {
+                pos = utf8_next_offset(e->data.items, e->data.count, pos);
+            }
+        }
+        found = (last_before != (size_t)-1) ? last_before : last_overall;
+    }
+
+    if (found != (size_t)-1) {
+        e->select_begin = found;
+        e->cursor = found + e->search.count;
+        e->selection = true;
+        e->scroll_y = 0.0f;
+        editor_search_update_stats(e);
+        return true;
+    }
+
+    editor_search_update_stats(e);
+    return false;
+}
+
+bool editor_replace_current(Editor *e)
+{
+    if (e->search.count == 0) return false;
+
+    size_t b = 0, en = 0;
+    bool on_match = false;
+    if (editor_has_selection(e)) {
+        editor_selection_range(e, &b, &en);
+        if (en - b == e->search.count && editor_search_matches_at(e, b)) {
+            on_match = true;
         }
     }
+
+    if (!on_match) {
+        return editor_find_next(e, true);
+    }
+
+    editor_begin_action(e);
+    editor_do_delete(e, b, en - b, false);
+    if (e->replace.count > 0) {
+        editor_do_insert(e, b, e->replace.items, e->replace.count, false);
+    }
+    editor_retokenize(e);
+
+    // Jump to next remaining match (if any)
+    editor_find_next(e, true);
+    return true;
+}
+
+size_t editor_replace_all(Editor *e)
+{
+    if (e->search.count == 0 || e->data.count < e->search.count) return 0;
+
+    size_t count = 0;
+    size_t pos = 0;
+    bool action_started = false;
+
+    while (pos + e->search.count <= e->data.count) {
+        if (editor_search_matches_at(e, pos)) {
+            if (!action_started) {
+                editor_begin_action(e);
+                action_started = true;
+            }
+            editor_do_delete(e, pos, e->search.count, false);
+            if (e->replace.count > 0) {
+                editor_do_insert(e, pos, e->replace.items, e->replace.count, false);
+            }
+            pos += e->replace.count;
+            count += 1;
+        } else {
+            pos = utf8_next_offset(e->data.items, e->data.count, pos);
+        }
+    }
+
+    if (count > 0) {
+        e->selection = false;
+        editor_retokenize(e);
+    }
+    editor_search_update_stats(e);
+    return count;
+}
+
+void editor_open_find(Editor *e, bool with_replace)
+{
+    bool was_searching = e->searching;
+    e->searching = true;
+    e->search_replace_mode = with_replace;
+    e->search_focus_replace = (with_replace && was_searching && e->search.count > 0);
+
+    if (!was_searching && editor_has_selection(e) && !editor_selection_spans_lines(e)) {
+        size_t b, en;
+        editor_selection_range(e, &b, &en);
+        e->search.count = 0;
+        sb_append_buf(&e->search, e->data.items + b, en - b);
+    }
+
+    editor_search_update_stats(e);
+    if (e->search.count > 0 && e->search_current_match == 0) {
+        editor_find_next(e, true);
+    }
+}
+
+void editor_start_search(Editor *e)
+{
+    editor_open_find(e, false);
 }
 
 void editor_stop_search(Editor *e)
 {
     e->searching = false;
-}
-
-bool editor_search_matches_at(Editor *e, size_t pos)
-{
-    if (e->data.count - pos < e->search.count) return false;
-    for (size_t i = 0; i < e->search.count; ++i) {
-        if (e->search.items[i] != e->data.items[pos + i]) {
-            return false;
-        }
-    }
-    return true;
+    e->search_replace_mode = false;
+    e->search_focus_replace = false;
 }
 
 void editor_move_to_begin(Editor *e)
