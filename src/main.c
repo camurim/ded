@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <errno.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include <SDL2/SDL.h>
 #if !defined(GLEW_STATIC) && !defined(GLEW_DYNAMIC)
@@ -1283,7 +1286,8 @@ int main(int argc, char **argv)
         printf("GL version %d.%d\n", major, minor);
     }
 
-    if (SDL_GL_CreateContext(window) == NULL) {
+    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
+    if (gl_context == NULL) {
         fprintf(stderr, "ERROR: Could not create OpenGL context: %s\n", SDL_GetError());
         return 1;
     }
@@ -1334,6 +1338,10 @@ int main(int argc, char **argv)
             break;
 
             case SDL_KEYDOWN: {
+                if (event.key.keysym.sym == SDLK_q && (event.key.keysym.mod & KMOD_CTRL)) {
+                    quit = true;
+                    break;
+                }
                 if (event.key.keysym.sym == SDLK_F1) {
                     show_help_overlay = !show_help_overlay;
                     break;
@@ -2356,13 +2364,26 @@ int main(int argc, char **argv)
         }
     }
 
+    // Immediately pause audio and close window so i3/WM never waits on a suspended PipeWire/PulseAudio thread
+    audio_set_enabled(&audio, false);
+    SDL_GL_DeleteContext(gl_context);
+    SDL_DestroyWindow(window);
+
     md_free(&md_preview);
     spell_free(&spell);
-    audio_shutdown(&audio);
     free(path_prompt.input.items);
     free(path_prompt.error.items);
     ht_free(&ht);
+
+    fflush(stdout);
+    fflush(stderr);
+#ifndef _WIN32
+    _exit(0);
+#else
+    audio_shutdown(&audio);
+    SDL_Quit();
     return 0;
+#endif
 }
 
 // TODO: ability to search within file browser

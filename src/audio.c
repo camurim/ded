@@ -185,21 +185,14 @@ static void audio_callback(void *userdata, Uint8 *stream, int len)
     }
 }
 
-void audio_init(Typewriter_Audio *audio)
+static bool audio_ensure_device_open(Typewriter_Audio *audio)
 {
-    memset(audio, 0, sizeof(*audio));
-    audio->enabled = false; // OFF by default
-    audio->volume = 0.55f;
-    audio->rng_state = 0x517CC1B7u;
-
-    synth_key_click(&audio->buffers[AUDIO_SOUND_KEY]);
-    synth_space_thock(&audio->buffers[AUDIO_SOUND_SPACE]);
-    synth_carriage_return(&audio->buffers[AUDIO_SOUND_RETURN]);
+    if (audio->initialized && audio->device != 0) return true;
 
     if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
             fprintf(stderr, "WARNING: Audio subsystem unavailable (%s); typewriter sound disabled.\n", SDL_GetError());
-            return;
+            return false;
         }
     }
 
@@ -214,16 +207,30 @@ void audio_init(Typewriter_Audio *audio)
     audio->device = SDL_OpenAudioDevice(NULL, 0, &desired, NULL, 0);
     if (audio->device == 0) {
         fprintf(stderr, "WARNING: Could not open audio device (%s); typewriter sound disabled.\n", SDL_GetError());
-        return;
+        return false;
     }
 
     audio->initialized = true;
-    SDL_PauseAudioDevice(audio->device, 0);
+    return true;
+}
+
+void audio_init(Typewriter_Audio *audio)
+{
+    memset(audio, 0, sizeof(*audio));
+    audio->enabled = false; // OFF by default; device is opened lazily on first enable
+    audio->volume = 0.55f;
+    audio->rng_state = 0x517CC1B7u;
+
+    synth_key_click(&audio->buffers[AUDIO_SOUND_KEY]);
+    synth_space_thock(&audio->buffers[AUDIO_SOUND_SPACE]);
+    synth_carriage_return(&audio->buffers[AUDIO_SOUND_RETURN]);
 }
 
 void audio_shutdown(Typewriter_Audio *audio)
 {
+    audio->enabled = false;
     if (audio->initialized && audio->device != 0) {
+        SDL_PauseAudioDevice(audio->device, 1);
         SDL_CloseAudioDevice(audio->device);
         audio->device = 0;
         audio->initialized = false;
@@ -237,12 +244,24 @@ void audio_shutdown(Typewriter_Audio *audio)
 
 void audio_set_enabled(Typewriter_Audio *audio, bool enabled)
 {
-    audio->enabled = enabled;
+    if (enabled) {
+        if (!audio_ensure_device_open(audio)) {
+            audio->enabled = false;
+            return;
+        }
+        audio->enabled = true;
+        SDL_PauseAudioDevice(audio->device, 0);
+    } else {
+        audio->enabled = false;
+        if (audio->initialized && audio->device != 0) {
+            SDL_PauseAudioDevice(audio->device, 1);
+        }
+    }
 }
 
 void audio_toggle(Typewriter_Audio *audio)
 {
-    audio->enabled = !audio->enabled;
+    audio_set_enabled(audio, !audio->enabled);
 }
 
 bool audio_is_enabled(const Typewriter_Audio *audio)
