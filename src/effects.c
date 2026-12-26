@@ -93,6 +93,9 @@ bool fx_parse_spec(Effects_System *fx, const char *spec)
             mask |= FX_CURSOR_PULSE;
         } else if (str_eq_ci_range(start, len, "decrypt") || str_eq_ci_range(start, len, "scramble")) {
             mask |= FX_DECRYPT;
+        } else if (str_eq_ci_range(start, len, "flames") || str_eq_ci_range(start, len, "flame") ||
+                   str_eq_ci_range(start, len, "fire")) {
+            mask |= FX_FLAMES;
         } else {
             return false;
         }
@@ -127,6 +130,9 @@ void fx_toggle(Effects_System *fx, Effect_Flags flag)
         fx->pulse_energy = 0.0f;
         fx->particles_count = 0;
     }
+    if (!(fx->enabled_mask & FX_FLAMES)) {
+        fx->flames_count = 0;
+    }
 }
 
 bool fx_is_enabled(const Effects_System *fx, Effect_Flags flag)
@@ -146,6 +152,7 @@ void fx_format_status(const Effects_System *fx, char *buf, size_t buf_cap)
     if (fx->enabled_mask & FX_CRT_GLOW)     strncat(tags, "C", sizeof(tags) - strlen(tags) - 1);
     if (fx->enabled_mask & FX_CURSOR_PULSE) strncat(tags, "P", sizeof(tags) - strlen(tags) - 1);
     if (fx->enabled_mask & FX_DECRYPT)      strncat(tags, "D", sizeof(tags) - strlen(tags) - 1);
+    if (fx->enabled_mask & FX_FLAMES)       strncat(tags, "F", sizeof(tags) - strlen(tags) - 1);
     snprintf(buf, buf_cap, "FX:%s %.0f%%", tags, fx->intensity * 100.0f);
 }
 
@@ -168,6 +175,49 @@ static void fx_spawn_sparks(Effects_System *fx, Vec2f origin, Vec4f color, size_
         p.size = fx_rand_range(&fx->rng_state, 3.0f, 6.5f) * fx_clampf(fx->intensity, 0.6f, 1.4f);
 
         fx->particles[fx->particles_count++] = p;
+    }
+}
+
+static void fx_spawn_flames(Effects_System *fx, Vec2f origin, size_t flame_count, size_t ember_count, float heat)
+{
+    float scale = fx_clampf(fx->intensity, 0.4f, 1.8f);
+
+    for (size_t i = 0; i < flame_count; ++i) {
+        if (fx->flames_count >= FX_FLAMES_CAP) break;
+
+        Fx_Flame f = {0};
+        f.pos = vec2f(
+            origin.x + fx_rand_range(&fx->rng_state, -14.0f, 14.0f),
+            origin.y + fx_rand_range(&fx->rng_state, 6.0f, 44.0f));
+        f.vel = vec2f(
+            fx_rand_range(&fx->rng_state, -36.0f, 36.0f),
+            fx_rand_range(&fx->rng_state, 95.0f, 220.0f) * heat * scale);
+        f.max_life = fx_rand_range(&fx->rng_state, 0.24f, 0.56f);
+        f.life = f.max_life;
+        f.size = fx_rand_range(&fx->rng_state, 10.0f, 22.0f) * scale;
+        f.seed = fx_rand_range(&fx->rng_state, 0.0f, 6.28318f);
+        f.is_ember = false;
+
+        fx->flames[fx->flames_count++] = f;
+    }
+
+    for (size_t i = 0; i < ember_count; ++i) {
+        if (fx->flames_count >= FX_FLAMES_CAP) break;
+
+        Fx_Flame e = {0};
+        e.pos = vec2f(
+            origin.x + fx_rand_range(&fx->rng_state, -10.0f, 10.0f),
+            origin.y + fx_rand_range(&fx->rng_state, 16.0f, 52.0f));
+        e.vel = vec2f(
+            fx_rand_range(&fx->rng_state, -75.0f, 75.0f),
+            fx_rand_range(&fx->rng_state, 180.0f, 340.0f) * heat * scale);
+        e.max_life = fx_rand_range(&fx->rng_state, 0.42f, 0.85f);
+        e.life = e.max_life;
+        e.size = fx_rand_range(&fx->rng_state, 3.0f, 5.5f) * scale;
+        e.seed = fx_rand_range(&fx->rng_state, 0.0f, 6.28318f);
+        e.is_ember = true;
+
+        fx->flames[fx->flames_count++] = e;
     }
 }
 
@@ -206,6 +256,14 @@ void fx_on_keystroke(Effects_System *fx, Vec2f cursor_pos, Vec4f accent_color, U
         fx_spawn_sparks(fx, cursor_pos, accent_color, spark_count, 0.7f + 0.35f * wpm_factor);
     }
 
+    if (fx->enabled_mask & FX_FLAMES) {
+        size_t fcount = (size_t)(5 + (int)(7.0f * wpm_factor * fx->intensity));
+        if (fcount > 16) fcount = 16;
+        size_t ecount = (size_t)(1 + (int)(2.0f * wpm_factor));
+        if (ecount > 4) ecount = 4;
+        fx_spawn_flames(fx, cursor_pos, fcount, ecount, 0.75f + 0.35f * wpm_factor);
+    }
+
     if (fx->enabled_mask & FX_GLITCH) {
         // Trigger subtle glitch spikes when typing in fast bursts
         if (fx->wpm > 55.0f || (fx_rand_u32(&fx->rng_state) % 100) < 12) {
@@ -224,6 +282,10 @@ void fx_on_newline(Effects_System *fx, Vec2f cursor_pos, Uint32 now_ms)
         fx->impact_origin = cursor_pos;
         fx->impact_radius = 6.0f;
         fx_spawn_sparks(fx, cursor_pos, fx->accent_color, 10, 1.25f);
+    }
+
+    if (fx->enabled_mask & FX_FLAMES) {
+        fx_spawn_flames(fx, cursor_pos, 18, 6, 1.3f);
     }
 
     if (fx->enabled_mask & FX_GLITCH) {
@@ -301,6 +363,27 @@ void fx_update(Effects_System *fx, float dt, Uint32 now_ms)
         p->pos.y += p->vel.y * dt;
         ++i;
     }
+
+    // Update flame & ember pool in-place (buoyant rise + organic turbulence)
+    for (size_t i = 0; i < fx->flames_count; ) {
+        Fx_Flame *f = &fx->flames[i];
+        f->life -= dt;
+        if (f->life <= 0.0f) {
+            fx->flames[i] = fx->flames[fx->flames_count - 1];
+            fx->flames_count -= 1;
+            continue;
+        }
+        float turb = sinf(fx->time * 13.0f + f->seed) * (f->is_ember ? 70.0f : 42.0f);
+        f->vel.x *= expf(-2.4f * dt);
+        if (!f->is_ember) {
+            f->vel.y += 190.0f * dt; // thermal buoyancy
+        } else {
+            f->vel.y *= expf(-1.2f * dt);
+        }
+        f->pos.x += (f->vel.x + turb) * dt;
+        f->pos.y += f->vel.y * dt;
+        ++i;
+    }
 }
 
 void fx_render_behind_text(const Effects_System *fx, Simple_Renderer *sr, Vec2f cursor_pos, float line_height)
@@ -340,19 +423,57 @@ void fx_render_behind_text(const Effects_System *fx, Simple_Renderer *sr, Vec2f 
     simple_renderer_flush(sr);
 }
 
+static Vec4f fx_flame_color(float t, bool is_ember)
+{
+    // Blackbody fire ramp: white-hot core (1.0) -> gold -> vivid orange -> crimson -> fade (0.0)
+    if (is_ember) {
+        float flicker = 0.65f + 0.35f * sinf(t * 24.0f);
+        return vec4f(1.0f, 0.55f + 0.40f * t, 0.12f * t, fx_clampf(t * 1.15f * flicker, 0.0f, 0.95f));
+    }
+    if (t > 0.72f) {
+        float k = (t - 0.72f) / 0.28f;
+        return vec4f(1.0f, 0.88f + 0.10f * k, 0.30f + 0.55f * k, 0.65f);
+    } else if (t > 0.42f) {
+        float k = (t - 0.42f) / 0.30f;
+        return vec4f(1.0f, 0.45f + 0.43f * k, 0.08f + 0.22f * k, 0.58f);
+    } else if (t > 0.15f) {
+        float k = (t - 0.15f) / 0.27f;
+        return vec4f(0.85f + 0.15f * k, 0.12f + 0.33f * k, 0.04f, 0.48f * (0.4f + 0.6f * k));
+    } else {
+        float k = t / 0.15f;
+        return vec4f(0.65f, 0.08f, 0.02f, 0.20f * k);
+    }
+}
+
 void fx_render_over_text(const Effects_System *fx, Simple_Renderer *sr)
 {
-    if (!(fx->enabled_mask & FX_CURSOR_PULSE) || fx->particles_count == 0) return;
-
-    simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
-    for (size_t i = 0; i < fx->particles_count; ++i) {
-        const Fx_Particle *p = &fx->particles[i];
-        float alpha = fx_clampf(p->life / p->max_life, 0.0f, 1.0f);
-        float sz = p->size * (0.4f + 0.6f * alpha);
-        Vec4f c = vec4f(p->color.x, p->color.y, p->color.z, alpha * 0.85f);
-        simple_renderer_solid_rect(sr, vec2f(p->pos.x - sz * 0.5f, p->pos.y - sz * 0.5f), vec2f(sz, sz), c);
+    if ((fx->enabled_mask & FX_CURSOR_PULSE) && fx->particles_count > 0) {
+        simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
+        for (size_t i = 0; i < fx->particles_count; ++i) {
+            const Fx_Particle *p = &fx->particles[i];
+            float alpha = fx_clampf(p->life / p->max_life, 0.0f, 1.0f);
+            float sz = p->size * (0.4f + 0.6f * alpha);
+            Vec4f c = vec4f(p->color.x, p->color.y, p->color.z, alpha * 0.85f);
+            simple_renderer_solid_rect(sr, vec2f(p->pos.x - sz * 0.5f, p->pos.y - sz * 0.5f), vec2f(sz, sz), c);
+        }
+        simple_renderer_flush(sr);
     }
-    simple_renderer_flush(sr);
+
+    // Additive-blended rising flames & glowing embers
+    if ((fx->enabled_mask & FX_FLAMES) && fx->flames_count > 0) {
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        simple_renderer_set_shader(sr, SHADER_FOR_COLOR);
+        for (size_t i = 0; i < fx->flames_count; ++i) {
+            const Fx_Flame *f = &fx->flames[i];
+            float t = fx_clampf(f->life / f->max_life, 0.0f, 1.0f);
+            Vec4f c = fx_flame_color(t, f->is_ember);
+            float w = f->size * (f->is_ember ? (0.5f + 0.5f * t) : (0.35f + 0.75f * t));
+            float h = f->is_ember ? w : (w * (1.25f + 0.45f * (1.0f - t))); // elongated flame tongue
+            simple_renderer_solid_rect(sr, vec2f(f->pos.x - w * 0.5f, f->pos.y - h * 0.5f), vec2f(w, h), c);
+        }
+        simple_renderer_flush(sr);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
 }
 
 static const char FX_SCRAMBLE_ALPHABET[] = "0123456789ABCDEF#$%&@*+=-<>?/|~";

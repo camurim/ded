@@ -106,7 +106,7 @@ static void print_usage(const char *program)
     printf("Options:\n");
     printf("  -l, --lang <name>        Force syntax highlighting language\n");
     printf("      --list-langs         List all supported languages and extensions\n");
-    printf("      --fx <list>          Enable effects (all, none, glitch, crt, pulse, decrypt)\n");
+    printf("      --fx <list>          Enable effects (all, none, glitch, crt, pulse, decrypt, flames)\n");
     printf("      --fx-intensity <v>   Set effect intensity (0.25 to 2.0, default 1.0)\n");
     printf("      --sound / --no-sound Enable or disable typewriter sound (default: off)\n");
     printf("      --spell <mode>       Spell check mode: off, pt_BR, en_US, both (default: off)\n");
@@ -122,7 +122,7 @@ static void print_usage(const char *program)
     printf("  F4: Toggle Hacker Typer | Shift+F4: Enter Hacker Typer path (file or dir)\n");
     printf("  F3: File browser (F4: Hacker Typer on item, Shift+F4: on current dir, Ctrl+H/.: hidden)\n");
     printf("  F5: Reload shaders | F6: Cycle language\n");
-    printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | F10: Decrypt\n");
+    printf("  F7: Glitch | F8: CRT/Glow | F9: Cursor Pulse | Shift+F9: Flames | F10: Decrypt\n");
     printf("  F11/F12: Decrease/Increase effect intensity\n");
     printf("  Ctrl+M: Toggle mechanical typewriter sound\n");
     printf("  Alt+S: Cycle spell check (OFF/PT-BR/EN-US/PT+EN) | Ctrl+.: Fix word | Shift+F7: Next typo\n");
@@ -588,7 +588,7 @@ static void help_overlay_render(int w, int h, Free_Glyph_Atlas *atlas_ptr, Simpl
         { "F6",                   "Alternar linguagem de sintaxe" },
         { "F7",                   "Glitch (aberração + tremor)" },
         { "F8",                   "CRT / Phosphor Glow / Scanlines" },
-        { "F9",                   "Pulso do cursor & partículas (WPM)" },
+        { "F9 / Shift+F9",        "Pulso do cursor / Chamas (Power Mode)" },
         { "F10",                  "Transição Decrypt / Scramble" },
         { "F11 / F12",            "Intensidade e volume (- / +)" },
         { "Ctrl+M",               "Som de máquina de escrever" },
@@ -1667,7 +1667,11 @@ int main(int argc, char **argv)
                     } break;
 
                     case SDLK_F9: {
-                        fx_toggle(&fx, FX_CURSOR_PULSE);
+                        if (event.key.keysym.mod & KMOD_SHIFT) {
+                            fx_toggle(&fx, FX_FLAMES);
+                        } else {
+                            fx_toggle(&fx, FX_CURSOR_PULSE);
+                        }
                         update_window_title(window, &editor, &fx, &ht);
                     } break;
 
@@ -2030,7 +2034,11 @@ int main(int argc, char **argv)
                     break;
 
                     case SDLK_F9: {
-                        fx_toggle(&fx, FX_CURSOR_PULSE);
+                        if (shift) {
+                            fx_toggle(&fx, FX_FLAMES);
+                        } else {
+                            fx_toggle(&fx, FX_CURSOR_PULSE);
+                        }
                         update_window_title(window, &editor, &fx, &ht);
                     }
                     break;

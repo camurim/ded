@@ -14,10 +14,12 @@ typedef enum {
     FX_CRT_GLOW     = 1u << 1, // Phosphor glow, CRT scanlines & cinematic vignette
     FX_CURSOR_PULSE = 1u << 2, // WPM-reactive line glow, cursor impact wave & particle sparks
     FX_DECRYPT      = 1u << 3, // Scramble/decrypt reveal animation when opening a file
-    FX_ALL          = FX_GLITCH | FX_CRT_GLOW | FX_CURSOR_PULSE | FX_DECRYPT,
+    FX_FLAMES       = 1u << 4, // Additive rising flames & embers at the cursor (Power Mode)
+    FX_ALL          = FX_GLITCH | FX_CRT_GLOW | FX_CURSOR_PULSE | FX_DECRYPT | FX_FLAMES,
 } Effect_Flags;
 
 #define FX_PARTICLES_CAP 512
+#define FX_FLAMES_CAP    512
 #define FX_WPM_WINDOW    32
 
 typedef struct {
@@ -28,6 +30,16 @@ typedef struct {
     float max_life;
     float size;
 } Fx_Particle;
+
+typedef struct {
+    Vec2f pos;
+    Vec2f vel;
+    float life;
+    float max_life;
+    float size;
+    float seed;
+    bool is_ember;
+} Fx_Flame;
 
 typedef struct {
     uint32_t enabled_mask;
@@ -53,9 +65,12 @@ typedef struct {
     float decrypt_progress; // 0.0 -> 1.0
     float decrypt_duration; // seconds
 
-    // Fixed-size particle pool (zero allocations per frame)
+    // Fixed-size particle & flame pools (zero allocations per frame)
     Fx_Particle particles[FX_PARTICLES_CAP];
     size_t particles_count;
+
+    Fx_Flame flames[FX_FLAMES_CAP];
+    size_t flames_count;
 
     float time;
 } Effects_System;
